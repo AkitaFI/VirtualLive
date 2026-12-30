@@ -1,0 +1,23 @@
+# AI Face Swap — зависимости (Python 3.11, Windows)
+# Установка:  .venv\Scripts\python.exe -m pip install -r requirements.txt
+#
+# ВАЖНО: onnxruntime (CPU) НЕ должен стоять рядом с onnxruntime-directml —
+# CPU-пакет перекрывает провайдеры. insightface тянет onnxruntime как зависимость,
+# поэтому после установки выполните:
+#   .venv\Scripts\python.exe -m pip uninstall -y onnxruntime
+#   .venv\Scripts\python.exe -m pip install --force-reinstall --no-deps onnxruntime-directml==1.24.4
+
+insightface==2.2
+numpy==2.4.6
+onnxruntime-directml==1.24.4
+opencv-python-headless==5.1.0.95
+Pillow==13.0.0
+imageio-ffmpeg==0.8.2
+customtkinter==6.0.0
+scipy==1.17.1
+# Веб-камера: виртуальная камера OBS (pyvirtualcam) + имена DirectShow-устройств.
+# pyvirtualcam ставится из локального wheel (_dlc_probe\wheels) или PyPI:
+#   pip install pyvirtualcam==0.15.0
+#   pip install cv2-enumerate-cameras
+pyvirtualcam==0.15.0
+cv2-enumerate-cameras==1.4.0
