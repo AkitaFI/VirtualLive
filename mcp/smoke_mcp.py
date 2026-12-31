@@ -240,7 +240,12 @@ def schema_ok(schema):
 
 
 def find_medium_python(explicit=""):
-    """A Python that can run the server in a Medium-integrity session (SAPI works)."""
+    """A Python that actually runs at Medium integrity (SAPI works there).
+
+    A child process inherits the integrity level of its parent, so a Medium-IL
+    interpreter launched from a Low-IL (sandboxed) parent stays Low and SAPI
+    still fails; verify the level of the candidate itself.
+    """
     cands = []
     if explicit:
         cands.append(explicit)
@@ -248,12 +253,15 @@ def find_medium_python(explicit=""):
     if envp:
         cands.append(envp)
     cands += KNOWN_MEDIUM_PYTHONS
+    check_code = ("import sys; sys.path.insert(0, r'%s'); import virtuallive_mcp as V; "
+                  "import onnxruntime, soundfile, numpy, scipy; print(V._integrity_level().get('level',''))"
+                  % HERE.replace("\\", "\\\\"))
     for c in cands:
         if c and os.path.isfile(c):
             try:
-                r = subprocess.run([c, "-c", "import onnxruntime, soundfile, numpy, scipy; print('ok')"],
-                                   capture_output=True, timeout=60)
-                if r.returncode == 0:
+                r = subprocess.run([c, "-c", check_code], capture_output=True, timeout=90, cwd=ROOT)
+                lvl = r.stdout.decode("utf-8", "replace").strip().splitlines()[-1] if r.stdout else ""
+                if r.returncode == 0 and lvl in ("Medium", "MediumPlus", "High", "System"):
                     return c
             except Exception:
                 pass
@@ -291,17 +299,22 @@ def main(argv=None) -> int:
     print("voice:    %s" % (args.voice or "(server default)"))
 
     results = []
+    skipped = []
 
     def check(name, ok, detail=""):
         results.append((name, bool(ok), detail))
         print("[%s] %s%s" % ("PASS" if ok else "FAIL", name, (" — " + detail) if detail else ""))
         return ok
 
+    def skip(name, detail=""):
+        skipped.append((name, detail))
+        print("[SKIP] %s%s" % (name, (" — " + detail) if detail else ""))
+
     is_win = os.name == "nt"
     low_il = False
     medium_py = ""
     if is_win:
-        # Ask the server itself via a quick --check? Simpler: a tiny subprocess.
+        # Ask the server module directly for this interpreter's integrity level.
         try:
             code = ("import sys; sys.path.insert(0, r'%s'); import virtuallive_mcp as V; "
                     "print(V._integrity_level().get('level',''))" % HERE.replace("\\", "\\\\"))
@@ -391,7 +404,8 @@ def main(argv=None) -> int:
               "count=%d ids=%s" % (len(voices), [v.get("id") for v in voices]))
         if not voices:
             print("  no voices installed in %s — skipping speak/convert checks" % lv_data.get("voices_dir"))
-            return finish(results, out_dir, args, "no voices installed")
+            skip("speak/convert", "no voices installed")
+            return finish(results, out_dir, args, "no voices installed", skipped)
 
         # error handling: empty text -> error / invalid params / isError
         et = srv.request("tools/call", {"name": "speak", "arguments": {"text": "   "}})
@@ -423,9 +437,17 @@ def main(argv=None) -> int:
             speak_client.notify("notifications/initialized", {})
 
         skipped_tts = False
+        tts_unavailable_reason = ""
+        if is_win and low_il and not medium_py:
+            tts_unavailable_reason = ("this process and its children run at Low integrity (sandbox/restricted token), "
+                                      "where Windows SAPI voices are unavailable; run the smoke test from a normal "
+                                      "user session (e.g. system Python) to cover speak")
         if args.no_tts:
             skipped_tts = True
-            print("[SKIP] speak (--no-tts)")
+            skip("speak (TTS)", "--no-tts")
+        elif tts_unavailable_reason:
+            skipped_tts = True
+            skip("speak (TTS)", tts_unavailable_reason)
         else:
             speak_args = {"text": args.text, "format": args.format}
             if args.voice:
@@ -478,11 +500,14 @@ def main(argv=None) -> int:
         if speak_server is not None:
             speak_server.close()
 
-        # convert_audio on the produced WAV
+        # convert_audio on the produced audio (same interpreter that can do TTS,
+        # since on some machines the Low-IL runtime python cannot share a GPU
+        # model with a Medium-IL one; both engines work, so test on speak_server).
+        conv_client = speak_client if (speak_server is not None) else srv
         if speak_data:
             src = speak_data.get("output")
             t0 = time.time()
-            cv = srv.request("tools/call", {"name": "convert_audio", "arguments": {"input": src, "format": "wav"}}, timeout=600)
+            cv = conv_client.request("tools/call", {"name": "convert_audio", "arguments": {"input": src, "format": "wav"}}, timeout=600)
             dt = time.time() - t0
             cv_res = cv.get("result") or {}
             cv_data = tool_data(cv_res) or {}
@@ -535,7 +560,7 @@ def main(argv=None) -> int:
     if not args.no_tts and not speak_data and is_win and low_il and medium_py and args.format == "mp3":
         pass  # TTS already covered by speak_client above
 
-    return finish(results, out_dir, args, "smoke")
+    return finish(results, out_dir, args, "smoke", skipped)
 
 
 def _write_tone(path, seconds=1.5, sr=16000, freq=180.0):
@@ -552,16 +577,17 @@ def _write_tone(path, seconds=1.5, sr=16000, freq=180.0):
         w.writeframes(frames)
 
 
-def finish(results, out_dir, args, label) -> int:
+def finish(results, out_dir, args, label, skipped=None) -> int:
+    skipped = skipped or []
     passed = sum(1 for _n, ok, _d in results if ok)
     failed = len(results) - passed
-    print("\n== RESULT: %s — %d passed, %d failed (out: %s) ==" % ("PASS" if failed == 0 else "FAIL", passed, failed, out_dir))
+    status = "PASS" if failed == 0 else "FAIL"
+    print("\n== RESULT: %s — %d passed, %d failed, %d skipped (out: %s) ==" % (status, passed, failed, len(skipped), out_dir))
     for n, ok, d in results:
         if not ok:
             print("  FAILED: %s — %s" % (n, d))
-    if not args.keep and failed == 0:
-        # keep server.log + generated audio for evidence; nothing to delete
-        pass
+    for n, d in skipped:
+        print("  SKIPPED: %s — %s" % (n, d))
     return 0 if failed == 0 else 1
 
 

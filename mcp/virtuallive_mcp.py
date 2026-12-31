@@ -1127,41 +1127,57 @@ def _integrity_level() -> dict:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         TOKEN_QUERY = 0x0008
         TokenIntegrityLevel = 25
+
+        class _SID_AND_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+        adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        adv.OpenProcessToken.restype = wintypes.BOOL
+        adv.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        adv.GetTokenInformation.restype = wintypes.BOOL
+        adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+        adv.ConvertSidToStringSidW.restype = wintypes.BOOL
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
         tok = wintypes.HANDLE()
         if not adv.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(tok)):
-            return {"level": "", "sid": ""}
+            return {"level": "", "sid": "", "error": "OpenProcessToken failed: %s" % ctypes.get_last_error()}
         try:
             size = wintypes.DWORD(0)
             adv.GetTokenInformation(tok, TokenIntegrityLevel, None, 0, ctypes.byref(size))
+            if size.value == 0:
+                return {"level": "", "sid": "", "error": "GetTokenInformation size=0"}
             buf = ctypes.create_string_buffer(size.value)
             if not adv.GetTokenInformation(tok, TokenIntegrityLevel, buf, size.value, ctypes.byref(size)):
-                return {"level": "", "sid": ""}
-
-            class _SID_AND_ATTRIBUTES(ctypes.Structure):
-                _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
-
+                return {"level": "", "sid": "", "error": "GetTokenInformation failed: %s" % ctypes.get_last_error()}
             sa = _SID_AND_ATTRIBUTES.from_buffer(buf)
-            adv.ConvertSidToStringSidW.restype = wintypes.BOOL
-            adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
             psid = ctypes.c_wchar_p()
             sid = ""
             if adv.ConvertSidToStringSidW(sa.Sid, ctypes.byref(psid)):
                 sid = psid.value or ""
+                try:
+                    k32.LocalFree(ctypes.cast(psid, ctypes.c_void_p))
+                except Exception:  # noqa: BLE001
+                    pass
             level = ""
+            rid = 0
             try:
                 rid = int(sid.rsplit("-", 1)[-1]) if sid else 0
                 level = {0x0000: "Untrusted", 0x1000: "Low", 0x2000: "Medium", 0x2100: "MediumPlus",
                          0x3000: "High", 0x4000: "System"}.get(rid, "0x%x" % rid)
             except Exception:  # noqa: BLE001
                 pass
-            return {"level": level, "sid": sid}
+            return {"level": level, "sid": sid, "rid": rid}
         finally:
             try:
                 k32.CloseHandle(tok)
             except Exception:  # noqa: BLE001
                 pass
-    except Exception:  # noqa: BLE001
-        return {"level": "", "sid": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"level": "", "sid": "", "error": "%s: %s" % (type(exc).__name__, exc)}
 
 
 def _is_low_integrity() -> bool:
@@ -1328,6 +1344,43 @@ def _tts_windows(text: str, lang: str, voice_hint: str, rate: int, wav: str):
     last_err = ""
     notes: list = []
     shells = _powershell_candidates()
+    if voice_hint:
+        # User explicitly asked for a TTS voice: use it, but if it has a different
+        # language than the text, report that honestly instead of claiming a match.
+        for exe in shells:
+            try:
+                info = _sapi_run({"mode": "synthesize", "text": text, "out": wav, "voice": voice_hint,
+                                  "culture": "", "fallback": "", "rate": int(rate)}, timeout=180.0, exe=exe)
+                if not (os.path.isfile(wav) and _file_size(wav) > 500):
+                    last_err = "SAPI не создал WAV-файл"
+                    continue
+                voice_culture = str(info.get("culture") or "")
+                voice_lang = "ru" if voice_culture.startswith("ru") else ("en" if voice_culture.startswith("en") else "")
+                matched = (not lang) or (not voice_lang) or (voice_lang == lang)
+                warning = ""
+                if not matched:
+                    warning = ("выбран явный TTS-голос %s (%s), но текст определён как %s — произношение может "
+                               "не соответствовать языку." % (info.get("voice") or voice_hint, voice_culture or "?", lang))
+                return {
+                    "wav_path": wav, "engine": "sapi", "voice": info.get("voice") or "",
+                    "culture": voice_culture, "language": lang,
+                    "language_matched": matched, "installed": info.get("installed") or [],
+                    "elapsed_sec": info.get("_elapsed_sec"), "warning": warning,
+                    "rate": info.get("rate", rate), "shell": os.path.basename(exe),
+                }
+            except ToolFailure as exc:
+                msg = str(exc)
+                last_err = msg
+                if "TTS voice not found" in msg:
+                    # wrong explicit voice: no point trying another shell (same SAPI store)
+                    break
+                notes.append("%s: %s" % (os.path.basename(exe), msg))
+            except Exception as exc:  # noqa: BLE001
+                last_err = "%s: %s" % (type(exc).__name__, exc)
+                notes.append("%s: %s" % (os.path.basename(exe), last_err))
+        detail = "; ".join(notes[:3]) if notes else (last_err or "неизвестная ошибка")
+        detail = detail.replace("TTS (SAPI) не сработал: ", "")
+        raise ToolFailure("TTS (SAPI) не сработал: %s%s" % (detail, _low_il_note()))
     for exe in shells:
         try:
             info = _sapi_run({"mode": "synthesize", "text": text, "out": wav, "voice": voice_hint or "",
@@ -1567,6 +1620,7 @@ def _tool_voice_status(args: dict) -> dict:
         },
         "tts": tts,
         "tts_ready": bool(tts.get("available")),
+        "integrity": _integrity_level(),
         "max_text_chars": _max_text(),
         "max_audio_seconds": _max_audio_seconds(),
     }
@@ -1590,6 +1644,10 @@ def _tool_voice_status(args: dict) -> dict:
         parts.append("onnxruntime НЕДОСТУПЕН: %s" % (ort.get("error") or "?"))
     if tts.get("available"):
         parts.append("TTS: %s, голосов: %d" % (tts.get("engine"), len(tts.get("voices") or [])))
+        if tts.get("low_integrity"):
+            parts.append("ВНИМАНИЕ: процесс запущен с низким уровнем целостности (Low integrity) — "
+                         "Windows SAPI может не видеть голоса при синтезе; запускайте из обычной "
+                         "пользовательской сессии (в установленном приложении всё работает)")
     else:
         parts.append("TTS НЕДОСТУПЕН (%s)%s" % (tts.get("engine") or "?", (": " + tts["error"]) if tts.get("error") else ""))
     if loaded:

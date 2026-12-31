@@ -168,6 +168,12 @@ def _print_result(label, res):
 
 
 def main(argv=None) -> int:
+    # Russian summaries + JSON are UTF-8; make the console cope with them (cp1251 otherwise).
+    for stream, errors in ((sys.stdout, "replace"), (sys.stderr, "replace")):
+        try:
+            stream.reconfigure(encoding="utf-8", errors=errors)
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="Example VirtualLive MCP client (stdlib only)")
     ap.add_argument("--python", default=sys.executable, help="Python interpreter used to run the MCP server (default: this interpreter)")
     ap.add_argument("--voice", default="", help="Voice id (default: server's default voice)")
