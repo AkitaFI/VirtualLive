@@ -167,7 +167,8 @@ def _log(msg: str, level: str = "info") -> None:
     if level == "debug" and not _DEBUG:
         return
     try:
-        line = "[virtuallive-mcp] %s%s\n" % ("DEBUG: " if level == "debug" else "", msg)
+        stamp = time.strftime("%H:%M:%S") + (".%03d" % int((time.time() % 1) * 1000))
+        line = "[virtuallive-mcp %s] %s%s\n" % (stamp, "DEBUG: " if level == "debug" else "", msg)
         with _LOG_LOCK:
             sys.stderr.write(line)
             sys.stderr.flush()
@@ -643,7 +644,7 @@ def _fmt_pitch(pitch_applied: float, mode: str, src: float, target: float) -> st
 def _normalize_format(fmt_arg, output_arg) -> str:
     fmt = str(fmt_arg or "").strip().lower()
     if fmt in ("wav", "wave", "pcm"):
-        fmt = "wav"
+        return "wav"
     if fmt in ("mp3",):
         return "mp3"
     if fmt:
@@ -1216,12 +1217,19 @@ def _sapi_run(cfg: dict, timeout: float = 240.0, exe: str = "") -> dict:
 
 
 def _detect_lang(text: str, override: str = "auto") -> str:
+    """Pick a TTS language from the text: Cyrillic dominates unless it is a tiny fraction.
+
+    Brand names / Latin words in Russian text (e.g. "Привет, это VirtualLive")
+    must not flip the TTS to English: Cyrillic wins when it makes up at least
+    a third of the letters (or when there are >= 3 Cyrillic letters and no
+    more than twice as many Latin ones).
+    """
     ov = (override or "auto").strip().lower()
     if ov in ("ru", "en"):
         return ov
     cyr = len(re.findall(r"[А-Яа-яЁё]", text))
     lat = len(re.findall(r"[A-Za-z]", text))
-    if cyr > 0 and cyr >= lat:
+    if cyr > 0 and (lat == 0 or (cyr >= 3 and cyr * 2 >= lat)):
         return "ru"
     if lat > 0:
         return "en"
@@ -2108,36 +2116,21 @@ class _Server:
             pass
         os.makedirs(OUT_DIR, exist_ok=True)
         _log("starting VirtualLive MCP %s (root=%s, voices=%s, models=%s)" % (SERVER_VERSION, ROOT, VOICES_DIR, MODELS_DIR))
-        # NOTE (important, Windows): the main thread must NOT block in
-        # sys.stdin.buffer.readline() while a worker thread imports heavy C
-        # extensions (numpy/onnxruntime/torch).  On Windows that combination can
-        # deadlock in the import lock / CRT, which looked like a hung tools/call.
-        # A dedicated reader thread owns stdin; the main thread only waits on a
-        # queue, and every request is handled off the main thread.
-        lines: "queue.Queue" = queue.Queue()
+        # Requests are handled SYNCHRONOUSLY on this thread (the one that reads
+        # stdin).  On Windows, having any thread blocked in stdin.readline() while
+        # another thread imports a C extension (numpy/onnxruntime/...) was observed
+        # to deadlock that import indefinitely (the first tools/call just hung).
+        # Keeping reading and importing in the same thread avoids it; MCP clients
+        # issue requests sequentially anyway.  The only other thread is playback
+        # (sounddevice is imported on this thread before it starts).
         stdin = sys.stdin.buffer
-
-        def _reader():
-            try:
-                while True:
-                    raw = stdin.readline()
-                    if not raw:
-                        break
-                    lines.put(raw)
-            except Exception as exc:  # noqa: BLE001
-                _log("stdin reader stopped: %s" % exc)
-            finally:
-                lines.put(None)
-
-        threading.Thread(target=_reader, name="mcp-stdin-reader", daemon=True).start()
-        self._startup_preload()
         try:
             while True:
                 try:
-                    raw = lines.get()
+                    raw = stdin.readline()
                 except KeyboardInterrupt:
                     break
-                if raw is None:
+                if not raw:
                     break
                 line = raw.decode("utf-8", "replace").strip().lstrip("\ufeff")
                 if not line:
@@ -2153,9 +2146,9 @@ class _Server:
                         self.send_error(None, -32600, "Invalid Request")
                         continue
                     for item in msg:
-                        self._dispatch_item(item)
+                        self.handle(item)
                     continue
-                self._dispatch_item(msg)
+                self.handle(msg)
         except SystemExit:
             pass
         except (KeyboardInterrupt, BrokenPipeError):
@@ -2164,42 +2157,6 @@ class _Server:
             _stop_playback()
             _log("server exiting")
         return 0
-
-    def _startup_preload(self) -> None:
-        """Warm up the heavy imports on a worker thread so the first tool call is fast.
-
-        Also runs the very first import of numpy/onnxruntime off the main thread
-        (the reader thread owns stdin, so this is safe and avoids the Windows
-        main-thread-readline + import deadlock).
-        """
-
-        def _preload():
-            try:
-                t0 = time.time()
-                _ort_info()
-                _log("preload: onnxruntime ready in %.2fs" % (time.time() - t0), "debug")
-            except Exception as exc:  # noqa: BLE001
-                _log("preload failed (non-fatal): %s" % exc, "debug")
-
-        threading.Thread(target=_preload, name="mcp-preload", daemon=True).start()
-
-    def _dispatch_item(self, item) -> None:
-        """Handle one message. Work runs on worker threads so ping and other
-        requests stay responsive during slow model loads/conversions, and so the
-        main thread never blocks in an import while another thread does."""
-        if not isinstance(item, dict) or not isinstance(item.get("method"), str):
-            self.handle(item)
-            return
-
-        def _work():
-            try:
-                self.handle(item)
-            except SystemExit:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                _log("worker crash: %s\n%s" % (exc, traceback.format_exc()))
-
-        threading.Thread(target=_work, name="mcp-request", daemon=True).start()
 
 
 def _run_check() -> int:

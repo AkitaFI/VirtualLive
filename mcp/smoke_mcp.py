@@ -357,17 +357,24 @@ def main(argv=None) -> int:
         check("tools/list schemas", not bad, "; ".join(bad) or "all %d schemas valid (type object + properties + required)" % len(tools))
         # DSH's MCP bridge accepts only this JSON Schema subset; keep schemas within it.
         allowed = {"type", "properties", "required", "items", "enum", "additionalProperties", "description", "title", "default", "examples", "oneOf", "const"}
+        data_keys = {"required", "enum", "const", "default", "examples"}
         extra = []
-        for t in tools:
-            def walk(node, path):
-                if isinstance(node, dict):
-                    for k, v in node.items():
-                        if k not in allowed:
-                            extra.append("%s.%s" % (path, k))
+
+        def walk(node, path):
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    if k not in allowed:
+                        extra.append("%s.%s" % (path, k))
+                    if k == "properties" and isinstance(v, dict):
+                        for pn, pv in v.items():
+                            walk(pv, "%s.%s" % (path, pn))
+                    elif k not in data_keys:
                         walk(v, path + "." + k)
-                elif isinstance(node, list):
-                    for i, v in enumerate(node):
-                        walk(v, "%s[%d]" % (path, i))
+            elif isinstance(node, list):
+                for i, v in enumerate(node):
+                    walk(v, "%s[%d]" % (path, i))
+
+        for t in tools:
             walk(t.get("inputSchema") or {}, t.get("name", "?"))
         check("schemas within DSH subset", not extra, "; ".join(extra[:5]) or "DSH mcp-client compatible")
 
@@ -431,7 +438,12 @@ def main(argv=None) -> int:
             sp_res = sp.get("result") or {}
             sp_data = tool_data(sp_res) or {}
             print("  speak took %.1fs" % dt)
-            if sp_res.get("isError"):
+            if sp.get("error"):
+                msg = "JSON-RPC error: %s" % json.dumps(sp.get("error"), ensure_ascii=False)[:400]
+                print("  speak error: " + msg)
+                check("speak (TTS)", False, msg[:300])
+                skipped_tts = True
+            elif sp_res.get("isError"):
                 msg = tool_text(sp_res)
                 print("  speak error: " + msg[:500])
                 if is_win and (("no voices" in msg.lower()) or ("No voice installed" in msg) or ("низким уровнем" in msg) or ("Low integrity" in msg) or ("security setting" in msg)):
