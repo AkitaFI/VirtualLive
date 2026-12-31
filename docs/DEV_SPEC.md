@@ -256,7 +256,7 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
 ### Каталог (`vl/catalog.py`)
 
 * `VOICE_CATALOG`: список словарей `{id, name, description, url, size, sha256,
-  filename}` — демо-голос из релиза (`.../releases/download/v1.1.0/voice-demo.zip`).
+  filename}` — демо-голос из релиза (`.../releases/download/v1.1.1/voice-demo.zip`).
 * `BASE_MODELS_URL` / `BASE_MODELS_ZIP` (`.../vl-base-models.zip`), ожидаемые
   имена файлов.
 * `FS_MODEL_URLS`: словарь `{filename: (url, size)}` для inswapper/gfpgan/buffalo.
@@ -332,9 +332,9 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   Windows-раннер может собрать Inno (choco install innosetup / или ISCC уже
   есть? GitHub windows-latest имеет Inno Setup? Обычно нет; `choco install
   innosetup -y`). Локально Inno 6 из Antigravity — для теста.
-* Релиз `v1.1.0` ассеты: `VirtualLive-Setup-1.1.0.exe`,
-  `VirtualLive-1.1.0-linux-x64.tar.gz`, `VirtualLive-1.1.0-linux-amd64.deb`,
-  `VirtualLive-1.1.0-macos-arm64.dmg`, `VirtualLive-1.1.0-macos-x64.dmg` (если
+* Релиз `v1.1.1` ассеты: `VirtualLive-Setup-1.1.1.exe`,
+  `VirtualLive-1.1.1-linux-x64.tar.gz`, `VirtualLive-1.1.1-linux-amd64.deb`,
+  `VirtualLive-1.1.1-macos-arm64.dmg`, `VirtualLive-1.1.1-macos-x64.dmg` (если
   соберётся), `vl-base-models.zip`, `voice-demo.zip`, `SHA256SUMS.txt`.
 
 ### Локализация и брендинг

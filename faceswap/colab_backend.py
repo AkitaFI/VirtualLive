@@ -91,15 +91,20 @@ class _Colab:
         self.account = int(account)
         self.session = session
         self.log = log or (lambda m: None)
-        self.colab = wc.find_colab()
+        # Full argv prefix: [colab.exe] or [python, -c, 'from colab_cli.cli import main; main()']
+        # when the pip launcher still points at the build machine's path.
+        self.cmd = wc.colab_command()
+        self.colab = self.cmd[0] if self.cmd else ""
         self.env = wc.account_env(self.account)
 
     def _run(self, args: Sequence[str], timeout: float = 120.0,
              stdin_text: Optional[str] = None, cwd: Optional[str] = None) -> Tuple[int, str]:
         t0 = time.time()
+        if not self.cmd:
+            return 1, "colab-cli не найден (voice/pycolab, runtime или PATH)"
         try:
             p = subprocess.run(
-                [self.colab] + list(args), env=self.env,
+                list(self.cmd) + list(args), env=self.env,
                 input=(stdin_text.encode("utf-8") if stdin_text is not None else None),
                 capture_output=True, timeout=timeout, cwd=cwd,
                 creationflags=NO_WINDOW,
@@ -170,9 +175,11 @@ class _Colab:
         marker = "[[fs-exec-ok]]"
         script = code + f"\nprint('{marker}')\n"
         t0 = time.time()
+        if not self.cmd:
+            return 1, "colab-cli не найден (voice/pycolab, runtime или PATH)"
         try:
             proc = subprocess.Popen(
-                [self.colab, "exec", "-s", self.session, "--timeout", str(int(timeout))],
+                list(self.cmd) + ["exec", "-s", self.session, "--timeout", str(int(timeout))],
                 env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
             )

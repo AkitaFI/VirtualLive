@@ -175,6 +175,73 @@ def _runtime_colab_candidates() -> list[str]:
 
 
 _LAST_COLAB = ""  # remembered by find_colab() for run_colab()'s python fallback
+_COLAB_CACHE: str | None = None  # resolved once per process ("" = nothing usable)
+_COLAB_EXE_OK: dict[str, bool] = {}  # console-script path -> actually launches?
+_COLAB_PROBE_DIR = os.path.join(LOGS, "_colab_probe")
+
+
+def _colab_probe_env() -> dict:
+    """Isolated scratch profile for probing colab-cli (never touches accounts)."""
+    try:
+        os.makedirs(os.path.join(_COLAB_PROBE_DIR, ".config", "colab-cli"), exist_ok=True)
+        os.makedirs(os.path.join(_COLAB_PROBE_DIR, "AppData", "Local"), exist_ok=True)
+    except OSError:
+        pass
+    env = dict(os.environ)
+    env.update({
+        "HOME": _COLAB_PROBE_DIR, "USERPROFILE": _COLAB_PROBE_DIR,
+        "APPDATA": os.path.join(_COLAB_PROBE_DIR, "AppData", "Roaming"),
+        "LOCALAPPDATA": os.path.join(_COLAB_PROBE_DIR, "AppData", "Local"),
+        "XDG_CONFIG_HOME": os.path.join(_COLAB_PROBE_DIR, ".config"),
+        "XDG_DATA_HOME": os.path.join(_COLAB_PROBE_DIR, ".local", "share"),
+        "XDG_CACHE_HOME": os.path.join(_COLAB_PROBE_DIR, ".cache"),
+        "PYTHON_KEYRING_BACKEND": "keyrings.alt.file.PlaintextKeyring",
+        "PYTHONIOENCODING": "utf-8",
+    })
+    return env
+
+
+def _colab_exe_works(path: str) -> bool:
+    """True when a pip console-script launcher can really start colab-cli.
+
+    pip-generated launchers (``colab.exe`` on Windows, ``colab`` on POSIX)
+    embed the *build machine's* absolute interpreter path:
+      Windows: '#!C:\\...\\runtime\\python\\python.exe' inside colab.exe
+      POSIX:   '#!/home/runner/work/.../runtime/python/bin/python3'
+    Once the app is installed into another directory the launcher fails
+    (exit 1 / ENOENT), so every launcher is probed once before use.
+    """
+    key = os.path.abspath(path)
+    if key in _COLAB_EXE_OK:
+        return _COLAB_EXE_OK[key]
+    ok = False
+    try:
+        p = _run_hidden([path, "--help"], capture_output=True, timeout=30,
+                        env=_colab_probe_env(), stdin=subprocess.DEVNULL)
+        ok = (p.returncode == 0
+              and b"Usage:" in (p.stdout or b"") + (p.stderr or b""))
+    except Exception:  # noqa: BLE001
+        ok = False
+    _COLAB_EXE_OK[key] = ok
+    return ok
+
+
+def _colab_module_works() -> bool:
+    """True when ``<python> -c 'from colab_cli.cli import main; main()'`` runs.
+
+    Location-independent: works in any install directory and across OSes, so it
+    is the fallback when pip's console scripts still point at the build path.
+    """
+    py = _python_for_colab()
+    if not py or not os.path.isfile(py):
+        return False
+    try:
+        p = _run_hidden([py, "-c", "from colab_cli.cli import main; main()", "--help"],
+                        capture_output=True, timeout=30, env=_colab_probe_env(),
+                        stdin=subprocess.DEVNULL)
+        return p.returncode == 0 and b"Usage:" in (p.stdout or b"") + (p.stderr or b"")
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _python_for_colab() -> str:
@@ -198,58 +265,50 @@ def _python_for_colab() -> str:
 
 
 def find_colab() -> str:
-    """Prefer the dev checkout's colab-cli, then the bundled runtime, then PATH.
+    """Resolve a working colab-cli entry point (cached per process).
 
     Resolution order:
-      1. ``voice/pycolab/Scripts/colab.exe`` (dev checkout, gitignored);
-      2. ``colab(.exe)`` next to the bundled runtime python (installed build);
-      3. ``colab`` on PATH;
-      4. ``python -c 'from colab_cli.cli import main; main()'`` fallback (only
-         when the module is importable by one of the known interpreters).
+      1. ``voice/pycolab/.../colab(.exe)`` (dev checkout, gitignored) — if it
+         actually runs;
+      2. ``colab(.exe)`` next to the bundled runtime python — if it runs;
+      3. ``colab`` on PATH — if it runs;
+      4. ``python -c 'from colab_cli.cli import main; main()'`` module mode
+         (location-independent, works after the app is moved/installed).
     Returns "" when nothing usable is found (run_colab then reports a clear
     error instead of an opaque spawn failure).
+
+    NOTE: pip console-script launchers embed the build machine's absolute
+    interpreter path inside the executable/script, so an installed build's
+    ``colab.exe`` (Windows) or ``colab`` (Linux/macOS) can point at a path that
+    no longer exists.  Every candidate is therefore probed once (``--help``),
+    and broken launchers fall through to module mode.
     """
-    global _LAST_COLAB
+    global _LAST_COLAB, _COLAB_CACHE
+    if _COLAB_CACHE is not None:
+        _LAST_COLAB = _COLAB_CACHE
+        return _COLAB_CACHE
     cands = [LEGACY_COLAB] + _runtime_colab_candidates()
     for c in cands:
-        if c and os.path.isfile(c):
-            _LAST_COLAB = c
+        if c and os.path.isfile(c) and _colab_exe_works(c):
+            _COLAB_CACHE = _LAST_COLAB = c
             return c
     w = shutil.which("colab")
-    if w:
-        _LAST_COLAB = w
+    if w and _colab_exe_works(w):
+        _COLAB_CACHE = _LAST_COLAB = w
         return w
-    # module fallback: `python -c ...` is importable by some known interpreter.
-    # Use a scratch profile under logs/ (not an account dir): colab-cli needs a
-    # writable HOME/.config even for --help.
-    py = _python_for_colab()
-    probe = os.path.join(LOGS, "_colab_probe")
-    try:
-        os.makedirs(os.path.join(probe, ".config", "colab-cli"), exist_ok=True)
-        os.makedirs(os.path.join(probe, "AppData", "Local"), exist_ok=True)
-    except OSError:
-        probe = None
-    try:
-        env = dict(os.environ)
-        if probe:
-            env.update({
-                "HOME": probe, "USERPROFILE": probe,
-                "APPDATA": os.path.join(probe, "AppData", "Roaming"),
-                "LOCALAPPDATA": os.path.join(probe, "AppData", "Local"),
-                "XDG_CONFIG_HOME": os.path.join(probe, ".config"),
-                "XDG_DATA_HOME": os.path.join(probe, ".local", "share"),
-                "XDG_CACHE_HOME": os.path.join(probe, ".cache"),
-                "PYTHON_KEYRING_BACKEND": "keyrings.alt.file.PlaintextKeyring",
-            })
-        p = _run_hidden([py, "-c", "from colab_cli.cli import main; main()", "--help"],
-                        capture_output=True, timeout=20, env=env)
-        if p.returncode == 0:
-            _LAST_COLAB = "__module__"
-            return "__module__"
-    except Exception:  # noqa: BLE001
-        pass
-    _LAST_COLAB = ""
+    if _colab_module_works():
+        _COLAB_CACHE = _LAST_COLAB = "__module__"
+        return "__module__"
+    _COLAB_CACHE = _LAST_COLAB = ""
     return ""
+
+
+def reset_colab_cache() -> None:
+    """Forget the cached colab-cli resolution (tests / after installing it)."""
+    global _COLAB_CACHE, _LAST_COLAB
+    _COLAB_CACHE = None
+    _LAST_COLAB = ""
+    _COLAB_EXE_OK.clear()
 
 
 def colab_command() -> list[str]:
@@ -263,6 +322,22 @@ def colab_command() -> list[str]:
 def python_for_colab() -> str:
     """Public: interpreter that can run colab_cli / login_helper (runtime, legacy, current)."""
     return _python_for_colab()
+
+
+def colab_ready() -> bool:
+    """True when a working colab-cli entry point (exe or module mode) is available."""
+    return bool(find_colab())
+
+
+def install_info() -> dict:
+    """Diagnostics: what colab-cli entry point will be used and why."""
+    return {
+        "colab": find_colab(),
+        "colab_cmd": colab_command(),
+        "python": _python_for_colab(),
+        "launchers": dict(_COLAB_EXE_OK),
+        "candidates": ([LEGACY_COLAB] if LEGACY_COLAB else []) + _runtime_colab_candidates(),
+    }
 
 
 def run_colab(n: int, args: list[str], timeout: float = 120.0, stdin_text: str | None = None,

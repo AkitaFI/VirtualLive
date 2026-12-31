@@ -180,6 +180,12 @@ def main(argv=None) -> int:
             assert c, "colab-cli not found (install google-colab-cli into runtime or legacy pycolab)"
             cmd = wc.colab_command()
             assert cmd and isinstance(cmd[0], str)
+            assert wc.colab_ready() is True
+            if c != "__module__":
+                assert "Usage:" in wc._run_hidden(cmd + ["--help"], capture_output=True, timeout=30,
+                                                  env=wc._colab_probe_env()).stdout.decode("utf-8", "replace")
+            else:
+                assert cmd[1:] == ["-c", "from colab_cli.cli import main; main()"], cmd
             ssh = wc.find_ssh()
             assert ssh, "ssh not found"
             kg = wc.find_ssh_keygen()

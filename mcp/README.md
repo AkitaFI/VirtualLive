@@ -135,7 +135,7 @@ DSH подключает MCP-серверы через `@deepseek-ai/dsh-mcp-cli
 * Поддерживаются `initialize` (эхо запрошенной версии из `2025-11-25`, `2025-06-18`, `2025-03-26`,
   `2024-11-05`, `2024-10-07`; иначе `2025-03-26`), `notifications/initialized`, `ping`, `tools/list`,
   `tools/call`; неизвестный метод → `-32601`; некорректные параметры → `-32602`.
-* `serverInfo`: `{"name": "virtuallive", "version": "1.1.0"}`, `capabilities.tools`.
+* `serverInfo`: `{"name": "virtuallive", "version": "1.1.1"}`, `capabilities.tools`.
 * Вся диагностика — в **stderr**; stdout занят только протоколом.
 * `tools/call` синхронный (один запрос за раз): первый вызов с новым голосом загружает модель.
 * Попробовать без клиента:
@@ -450,7 +450,7 @@ voices live elsewhere.
 Any other MCP client: stdio, newline-delimited JSON-RPC 2.0; supports `initialize` (echoes a requested
 version from `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, `2024-10-07`, else `2025-03-26`),
 `notifications/initialized`, `ping`, `tools/list`, `tools/call`; unknown method → `-32601`; bad params →
-`-32602`; `serverInfo` = `{"name": "virtuallive", "version": "1.1.0"}`; all logs go to stderr.
+`-32602`; `serverInfo` = `{"name": "virtuallive", "version": "1.1.1"}`; all logs go to stderr.
 
 ### Tools
 

@@ -100,7 +100,7 @@ def environment_report() -> dict:
     rep["ssh_key"] = os.path.isfile(os.path.join(os.path.expanduser("~"), ".ssh", "id_ed25519"))
     try:
         import colab_runtime as wc  # noqa: PLC0415
-        rep["colab_cli"] = bool(wc.find_colab() and os.path.isfile(wc.find_colab()))
+        rep["colab_cli"] = bool(wc.colab_ready())
     except Exception:  # noqa: BLE001
         rep["colab_cli"] = False
 

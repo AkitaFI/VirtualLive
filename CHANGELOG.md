@@ -4,6 +4,35 @@ All notable changes to VirtualLive are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-31
+
+Исправление портативности: после установки приложения в другую папку (или на
+другой компьютер) команда входа в Google Colab и работы с T4 теперь находится
+корректно на Windows, Linux и macOS.
+
+### Fixed
+
+- **`colab-cli` после установки/переноса приложения.** Pip-обёртки
+  (`runtime/python/Scripts/colab.exe` на Windows, `runtime/python/bin/colab` на
+  Linux/macOS) зашивают внутрь абсолютный путь к интерпретатору *машины сборки*
+  (`C:\Users\...\VirtualLive\runtime\python\python.exe`,
+  `/home/runner/work/.../python3`). На компьютере пользователя такого пути нет,
+  поэтому `colab.exe` молча завершался с кодом 1, и вход в Colab / создание T4
+  не работали (проверка окружения при этом показывала «colab-cli найден»).
+  Теперь `voice/colab_runtime.py` один раз проверяет каждый найденный
+  запускатор (`--help`) и при поломке автоматически переходит на
+  **модульный режим**: `<runtime-python> -c "from colab_cli.cli import main;
+  main()"` — он не зависит от пути установки и работает на всех трёх ОС.
+- `faceswap/colab_backend.py` использует полную команду `colab_command()`
+  (а не только путь к exe), поэтому отдельная T4-сессия для замены лиц тоже
+  работает при модульном режиме.
+- `vl/installer.py`: проверка «Colab CLI» во вкладке «Установка» теперь
+  использует `colab_ready()` — реальную проверку запуска, а не наличие файла.
+- `voice/tools/smoke_voice_tab.py`: проверка colab/ssh теперь убеждается, что
+  найденный запускатор действительно запускается.
+- Новая диагностика `colab_runtime.install_info()`: какой запускатор выбран,
+  какие проверены и почему.
+
 ## [1.1.0] — 2026-12-31
 
 Второй публичный релиз: двуязычный интерфейс (English по умолчанию + русский),
@@ -280,3 +309,4 @@ for Windows, Linux and macOS.
 
 [1.0.0]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0
 [1.1.0]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.1.0
+[1.1.1]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.1.1
