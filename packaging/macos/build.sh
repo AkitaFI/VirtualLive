@@ -48,7 +48,7 @@ REPO="$(cd "$REPO" && pwd)"
 OUTDIR="$(mkdir -p "$OUTDIR" && cd "$OUTDIR" && pwd)"
 case "${ARCH_OVERRIDE:-$HOST_ARCH}" in
     arm64|aarch64) ARCH="arm64" ;;
-    x86_64|amd64) ARCH="x64" ;;
+    x64|x86_64|amd64) ARCH="x64" ;;
     *) echo "Unsupported arch: ${ARCH_OVERRIDE:-$HOST_ARCH}" >&2; exit 1 ;;
 esac
 
