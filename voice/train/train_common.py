@@ -5,7 +5,7 @@ train_runner.py; stdlib only, Python 3.8+).
 Layout on the Colab runtime:
   /content/train/engine/applio            pinned Applio checkout (read-only use)
   /content/train/engine/venv              training Python (torch cu128 + Applio deps)
-  /content/train/engine/tools             mimicore_train.py, onnx_export.py, applio_patches.py
+  /content/train/engine/tools             standard_train.py, onnx_export.py, applio_patches.py
   /content/train/engine/setup.json        {"state": "installing|done|failed", ...}
   /content/train/engine/setup.log         setup log
   /content/train/engine/installed.json    version marker (idempotency)
@@ -33,7 +33,9 @@ TITAN_FILES = {
 }
 TITAN_SUBDIR = "rvc/models/pretraineds/custom/TITAN_Medium_recommended_for_speech"
 TITAN_NAMES = {"G": "G-f048k-TITAN-Medium.pth", "D": "D-f048k-TITAN-Medium.pth"}
-MIMICORE_COMMIT = "2.9.6"
+# Version of the training tools (standard_train.py + applio_patches.py); part of
+# the engine idempotency marker, so changed tools trigger a tools reinstall.
+STANDARD_TRAINER_VERSION = "3.0.0"
 # Python used for the training venv. Colab's default is 3.13; Applio's pinned
 # requirements (scipy 1.18 wheels, torch cu128, faiss) are tested on 3.12, and
 # Colab ships /usr/bin/python3.12, so prefer it when present.

@@ -405,6 +405,104 @@ def sync_and_switch_voice(voice_id: str, server_url: str, account: int, log=None
 # --------------------------------------------------------------------------- #
 # training session (background worker used by the launcher dialog)
 # --------------------------------------------------------------------------- #
+# --- lost-T4 detection & auto-recovery (pure decision logic, unit tested) ---- #
+# Colab T4 runtimes are killed after ~10-30 min idle or when the Colab time
+# runs out.  When the T4/session disappears, a new T4 is brought up on another
+# account and the SAME job is started again: train_runner pulls the latest
+# checkpoint set from the PC (voice/train_jobs/<job>/ckpt/) and standard_train.py
+# continues from that epoch.
+RECOVER_LOST_S = 75.0             # consecutive seconds without a usable status before recovering
+RECOVER_MAX_ATTEMPTS = 4          # bounded reconnect attempts
+RECOVER_BACKOFF_S = (5, 15, 30, 60)  # exponential-ish backoff before each attempt
+RECOVER_POLL_S = 5.0              # sleep between status polls while lost (below threshold)
+
+# Text fragments in a failed status poll / colab output that mean "the T4 or its
+# session is gone" (as opposed to a real answer from a live job).
+LOST_MARKERS = (
+    "session 'rvc' not found", "session not found", "no such session", "not found",
+    "unreachable", "нет туннеля", "timed out", "timeout", "network is unreachable",
+    "connectionerror", "connection was lost", "connection reset", "connection aborted",
+    "websocket connection failed", "max retries exceeded", "failed to establish a new connection",
+    "remote end closed", "broken pipe", "spawn failed", "ssh: connect", "connection refused",
+)
+
+
+def looks_lost(out: str) -> bool:
+    """True when a command's output says the T4/session/transport is gone.
+
+    Used for setup/start failures: only such failures are worth reconnecting
+    for; a real job error (e.g. the trainer exited at once) must be reported as
+    a failure, not retried on other accounts.
+    """
+    text = (out or "").lower()
+    return any(tok in text for tok in LOST_MARKERS)
+
+
+def classify_status_result(rc: int, out: str, prog: dict | None) -> str:
+    """Classify one status poll: 'ok' (a real job state), 'lost' (T4/session unreachable) or 'empty'.
+
+    'lost' is not final by itself: the polling loop waits RECOVER_LOST_S before
+    deciding to reconnect (see train_recover_decide), so a couple of network
+    hiccups never trigger a reconnect.
+    """
+    if isinstance(prog, dict):
+        st = str(prog.get("state") or "").strip().lower()
+        if st in ("unreachable", "missing"):
+            return "lost"
+        if st:
+            return "ok"
+    text = (out or "").lower()
+    if any(tok in text for tok in LOST_MARKERS):
+        return "lost"
+    if not (out or "").strip():
+        return "empty"
+    if rc != 0:
+        return "lost"
+    return "empty"
+
+
+def train_recover_decide(fails: int = 0, attempts: int = 0, cancelled: bool = False,
+                         lost_seconds: float = 0.0, hard_failure: bool = False,
+                         threshold_s: float = RECOVER_LOST_S,
+                         max_attempts: int = RECOVER_MAX_ATTEMPTS,
+                         backoff_s: tuple = RECOVER_BACKOFF_S) -> dict:
+    """Pure decision helper: what to do after a lost/unusable T4 status poll.
+
+    Inputs:
+      fails        consecutive unusable status polls (for logging/tests)
+      attempts     reconnect attempts already used (0 = none yet)
+      cancelled    user pressed Stop (or cancel_event is set) -> never reconnect
+      lost_seconds time since the last usable status poll
+      hard_failure an explicit failure (engine setup / job start failed) that
+                   counts as lost immediately, without waiting `threshold_s`
+      threshold_s  how long the T4 may stay unreachable before reconnecting
+      max_attempts bound on reconnect attempts
+      backoff_s    delays before attempts 1..N (last value repeats)
+
+    Returns one of:
+      {"action": "wait", ...}        keep polling (not lost long enough / no failure)
+      {"action": "recover", "attempt": k, "sleep": s,
+       "message": "T4 потеряна — переподключаюсь на другой аккаунт…", "reason": ...}
+      {"action": "fail", "attempts": n, "error": "...", "sleep": 0, "reason": ...}
+      {"action": "cancelled", "sleep": 0, "reason": "cancelled"}
+    """
+    if cancelled:
+        return {"action": "cancelled", "attempts": int(attempts), "sleep": 0.0, "reason": "cancelled"}
+    lost = bool(hard_failure) or (float(lost_seconds or 0.0) >= float(threshold_s))
+    if not lost:
+        return {"action": "wait", "attempts": int(attempts), "sleep": 0.0,
+                "reason": "hard" if not fails else "transient"}
+    if int(attempts) >= int(max_attempts):
+        return {"action": "fail", "attempts": int(attempts), "sleep": 0.0,
+                "error": "T4 потеряна, не удалось переподключиться за %d попыток" % int(attempts),
+                "reason": "exhausted"}
+    idx = min(int(attempts), max(0, len(backoff_s) - 1))
+    delay = float(backoff_s[idx]) if backoff_s else 0.0
+    return {"action": "recover", "attempt": int(attempts) + 1, "attempts": int(attempts), "sleep": delay,
+            "message": "T4 потеряна — переподключаюсь на другой аккаунт…",
+            "reason": "hard" if hard_failure else "lost_%.0fs" % float(lost_seconds or 0.0)}
+
+
 @dataclass
 class TrainSession:
     job_id: str = ""
@@ -466,10 +564,128 @@ class TrainSession:
             self.say("Ошибка: %r" % (e,))
         self._notify()
 
+    def _lost(self, out: str = "") -> str:
+        """One-line reason why the T4/session looks gone (for the log)."""
+        text = (out or "").strip().replace("\n", " ")
+        if text:
+            return text[-240:]
+        return "status: unreachable"
+
+    def _finish_failed(self, error: str):
+        self.state = "failed"
+        self.error = error
+        self.label = "Ошибка"
+        self.say("Ошибка обучения: " + error[:400])
+        self._notify()
+
+    def _recover(self, *, attempts: int, dead_account: int, phase: str, reason: str = "",
+                 hard_failure: bool = False) -> tuple[bool, int, int, str]:
+        """Bring the job back on a NEW T4 after the previous VM/session was lost.
+
+        Bounded by RECOVER_MAX_ATTEMPTS; never runs after cancel_event is set.
+        Returns (ok, account, attempts_used, error).  On success self.account is
+        updated and training continues from the PC checkpoint (train_runner pulls
+        it before starting standard_train.py).
+        """
+        while True:
+            if self.cancel_event.is_set():
+                self._finish_cancelled()
+                return False, int(self.account or 0), attempts, "cancelled"
+            dec = train_recover_decide(fails=1, attempts=attempts, cancelled=False,
+                                       lost_seconds=1e9, hard_failure=hard_failure)
+            if dec["action"] == "fail":
+                error = str(dec.get("error") or "T4 потеряна, переподключение не удалось")
+                if reason:
+                    error += " (%s)" % reason[:180]
+                return False, int(self.account or 0), attempts, error
+            attempts = int(dec.get("attempts") or attempts) + 1
+            attempt_no = int(dec.get("attempt") or attempts)
+            delay = float(dec.get("sleep") or 0.0)
+            self.say("%s (попытка %d/%d)" % (dec.get("message") or "T4 потеряна — переподключаюсь на другой аккаунт…",
+                                             attempt_no, RECOVER_MAX_ATTEMPTS))
+            if reason:
+                self.say("Причина: " + reason[:240])
+            self.state = "reconnecting" if phase != "setup" else "setup"
+            self.label = "T4 потеряна — переподключаюсь на другой аккаунт… (попытка %d/%d)" % (
+                attempt_no, RECOVER_MAX_ATTEMPTS)
+            self._notify()
+            # backoff in short slices so a Stop press is honoured immediately
+            t0 = time.time()
+            while delay > 0 and time.time() - t0 < delay:
+                if self.cancel_event.is_set():
+                    self._finish_cancelled()
+                    return False, int(self.account or 0), attempts, "cancelled"
+                time.sleep(min(1.0, max(0.05, delay - (time.time() - t0))))
+            # mark the dead account as failed (cooled down) so the next bring-up
+            # prefers a different account
+            old = int(self.account or 0)
+            try:
+                if old:
+                    wc.mark_failed(old, 180)
+            except Exception as e:  # noqa: BLE001
+                self.say("(не удалось пометить аккаунт %d: %r)" % (old, e))
+            self.say("Поднимаю новую T4 на другом аккаунте…")
+            self.label = "Поднимаю новую T4 на другом аккаунте…"
+            self._notify()
+            try:
+                res = wc.bringup(0, voice_id="", log=self.say, exclude=old,
+                                 should_stop=self.cancel_event.is_set)
+            except Exception as e:  # noqa: BLE001
+                res = {"ok": False, "error": repr(e), "account": 0}
+            if self.cancel_event.is_set():
+                self._finish_cancelled()
+                return False, old, attempts, "cancelled"
+            if not res.get("ok"):
+                reason = str(res.get("error") or "bringup failed")
+                self.say("Не удалось поднять T4: " + reason[:240])
+                continue
+            new_acc = int(res.get("account") or 0)
+            self.account = new_acc
+            self.say("Новая T4 готова (аккаунт %d). Проверяю движок обучения…" % new_acc)
+            # A fresh VM has no engine: setup is idempotent and installs it again
+            # (5-10 min); when bringup cleaned the runtime, setup reinstalls.
+            self.state = "setup"
+            self.label = "Готовлю движок обучения на новой T4…"
+            self._notify()
+            rc, out = train_cmd("setup", new_acc, self.job_id, timeout=1500, log=self.say)
+            if "SETUP_OK" not in out and rc != 0:
+                last = (out.strip().splitlines()[-1][:240] if out.strip() else "нет вывода")
+                self.say("Движок не подготовлен на новой T4: " + last)
+                reason = last
+                try:
+                    wc.mark_failed(new_acc, 180)
+                except Exception:  # noqa: BLE001
+                    pass
+                continue
+            self.say("Движок готов. Продолжаю обучение с последнего чекпоинта…")
+            self.state = "starting"
+            self.label = "Запускаю обучение (продолжаю с последнего чекпоинта)…"
+            self._notify()
+            rc, out = train_cmd("start", new_acc, self.job_id, timeout=300, log=self.say)
+            for ln in out.splitlines():
+                if ln.startswith("TRAIN_") or "Traceback" in ln:
+                    self.say(ln[:300])
+            if "TRAIN_STARTED" not in out:
+                last = (out.strip().splitlines()[-1][:240] if out.strip() else "нет вывода")
+                self.say("Не удалось запустить обучение на новой T4: " + last)
+                reason = last
+                try:
+                    wc.mark_failed(new_acc, 180)
+                except Exception:  # noqa: BLE001
+                    pass
+                continue
+            self.state = "running"
+            self.label = "Обучение продолжается с последнего чекпоинта…"
+            self._notify()
+            self.say("Обучение продолжается на аккаунте %d с последнего чекпоинта." % new_acc)
+            return True, new_acc, attempts, ""
+
     def _run_inner(self):
         jid = self.job_id
         self.say("Данные: %s | имя голоса: %s | эпох: %d" % (jid, self.name, self.epochs))
-        # 1. engine setup on the T4 (idempotent, cached for the runtime)
+        # 1. engine setup on the T4 (idempotent, cached for the runtime); a lost
+        # T4 during setup is recovered the same way as during training.
+        attempts = 0
         self.state = "setup"
         self.label = "Готовлю движок обучения на T4 (один раз за сессию, 5–10 мин)…"
         self._notify()
@@ -478,10 +694,18 @@ class TrainSession:
             if ln.startswith("SETUP") or "Traceback" in ln or "error" in ln.lower():
                 self.say(ln[:300])
         if "SETUP_OK" not in out and rc != 0:
-            self.state = "failed"
-            self.error = "Не удалось подготовить движок обучения: " + (out.strip().splitlines()[-1][:300] if out.strip() else "нет вывода")
-            self._notify()
-            return
+            if looks_lost(out):
+                ok, _acc, attempts, err = self._recover(attempts=attempts, dead_account=int(self.account or 0),
+                                                        phase="setup", reason=self._lost(out), hard_failure=True)
+                if not ok:
+                    if self.cancel_event.is_set():
+                        return
+                    self._finish_failed("Не удалось подготовить движок обучения: " + err[:300])
+                    return
+            else:
+                self._finish_failed("Не удалось подготовить движок обучения: " +
+                                    (out.strip().splitlines()[-1][:300] if out.strip() else "нет вывода"))
+                return
         self.say("Движок обучения готов.")
         if self.cancel_event.is_set():
             self._finish_cancelled()
@@ -496,29 +720,69 @@ class TrainSession:
             if ln.startswith("TRAIN_") or "Traceback" in ln:
                 self.say(ln[:300])
         if "TRAIN_STARTED" not in out:
-            self.state = "failed"
-            self.error = "Не удалось запустить обучение: " + (out.strip().splitlines()[-1][:300] if out.strip() else "нет вывода")
-            self._notify()
-            return
+            if looks_lost(out):
+                ok, _acc, attempts, err = self._recover(attempts=attempts, dead_account=int(self.account or 0),
+                                                        phase="start", reason=self._lost(out), hard_failure=True)
+                if not ok:
+                    if self.cancel_event.is_set():
+                        return
+                    self._finish_failed("Не удалось запустить обучение: " + err[:300])
+                    return
+            else:
+                self._finish_failed("Не удалось запустить обучение: " +
+                                    (out.strip().splitlines()[-1][:300] if out.strip() else "нет вывода"))
+                return
 
-        # 3. poll progress
+        # 3. poll progress; if the T4/session disappears for RECOVER_LOST_S
+        # seconds (or the runtime reports it missing), reconnect on another
+        # account and continue the SAME job from the last PC checkpoint.
         self.state = "running"
         self.label = "Обучение…"
         self._notify()
         started = time.time()
         last_state = ""
+        last_ok = time.time()
+        fails = 0
         while True:
             if self.cancel_event.is_set():
                 self._finish_cancelled()
                 return
             rc, out = train_cmd("status", self.account, jid, timeout=120)
             prog = parse_progress(out)
-            if not prog:
-                # transient WSL/colab hiccup: keep waiting for a while
-                if time.time() - started > 3600 * 8:
-                    break
-                time.sleep(4)
+            kind = classify_status_result(rc, out, prog)
+            if kind != "ok":
+                fails += 1
+                lost_for = time.time() - last_ok
+                dec = train_recover_decide(fails=fails, attempts=attempts, cancelled=self.cancel_event.is_set(),
+                                           lost_seconds=lost_for)
+                if dec["action"] == "wait":
+                    # a short network hiccup: keep polling (log once)
+                    if fails == 1:
+                        self.say("Связь с T4 нестабильна — жду…")
+                    if time.time() - started > 3600 * 8:
+                        break
+                    self._notify()
+                    time.sleep(RECOVER_POLL_S)
+                    continue
+                if dec["action"] == "cancelled":
+                    self._finish_cancelled()
+                    return
+                ok, _acc, attempts, err = self._recover(
+                    attempts=attempts, dead_account=int(self.account or 0),
+                    phase="poll", reason=self._lost(out),
+                    hard_failure=(dec.get("reason") == "hard"))
+                if not ok:
+                    if self.cancel_event.is_set():
+                        return
+                    self._finish_failed("T4 потеряна: " + err[:300])
+                    return
+                last_ok = time.time()
+                fails = 0
+                last_state = ""
                 continue
+            # a real answer from a live job
+            fails = 0
+            last_ok = time.time()
             st = prog.get("state", "")
             if st != last_state:
                 self.say("Состояние: %s %s" % (st, prog.get("label", "")))
@@ -637,7 +901,7 @@ def _main(argv=None):
     p = sub.add_parser("export", help="export a voice to zip")
     p.add_argument("voice_id")
     p.add_argument("--out")
-    p = sub.add_parser("scan", help="list voices in the Mimicore app folder (optional import source)")
+    p = sub.add_parser("scan", help="list voices in the standard app folder (optional import source)")
     p = sub.add_parser("train", help="train a voice from audio files")
     p.add_argument("--name", required=True)
     p.add_argument("--voice-id", default="")
@@ -658,7 +922,8 @@ def _main(argv=None):
         print(json.dumps({"default": voices.default_voice(), "voices": voices.list_voices()}, ensure_ascii=False, indent=2))
         return 0
     if a.cmd == "scan":
-        print(json.dumps(voices.scan_mimicore(), ensure_ascii=False, indent=2))
+        fn = getattr(voices, "scan_standard", None) or getattr(voices, "scan_mimicore", None)
+        print(json.dumps(fn() if fn else [], ensure_ascii=False, indent=2))
         return 0
     if a.cmd == "import":
         print(json.dumps(voices.import_voice(a.source, name=a.name, make_default=a.default), ensure_ascii=False))

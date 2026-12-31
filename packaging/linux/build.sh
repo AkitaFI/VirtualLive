@@ -73,7 +73,7 @@ stage_payload() {
         --exclude='./packaging/launcher-rs/target' \
         --exclude='*/__pycache__' --exclude='*.pyc' --exclude='*.pyo' \
         --exclude='./voice/voices.json' --exclude='./VBCABLE_Driver_Pack*.zip' --exclude='./BlackHole*.pkg' \
-        -cf - .
+        -cf - . | tar -C "$dest" -xf -
     # strip top-level dirs that are not needed in the payload
     for d in packaging .github .git; do
         rm -rf "$dest/$d" 2>/dev/null || true

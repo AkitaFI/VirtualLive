@@ -19,7 +19,7 @@ requests==2.34.2
 # Video / camera / ffmpeg
 imageio-ffmpeg==0.8.2
 pyvirtualcam==0.15.0
-cv2-enumerate-cameras==1.4.0
+cv2-enumerate-cameras==1.4.0; sys_platform != "darwin"
 
 # InsightFace 2.2 runtime deps (the insightface package itself is installed
 # separately with --no-deps so that opencv-python and the CPU onnxruntime

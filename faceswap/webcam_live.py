@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
@@ -80,6 +81,11 @@ def _enumerate_named_cameras():
     platform or import failure this raises and the caller falls back to plain
     OpenCV index probing.
     """
+    if sys.platform == "darwin":
+        # cv2-enumerate-cameras 1.4.0 needs pyobjc AVFoundation on macOS; that
+        # binding can fail to load (libswiftCoreMedia) on some Macs.  Fall back
+        # to plain OpenCV index probing instead of breaking camera listing.
+        raise ImportError("macOS named camera enumeration disabled")
     from cv2_enumerate_cameras import enumerate_cameras
     backend = _camera_backend()
     infos = list(enumerate_cameras(backend)) if backend else list(enumerate_cameras())

@@ -49,7 +49,7 @@ for Windows, Linux and macOS.
   re-sync scripts/models/voice and restart the client automatically. A dead
   client is restarted (bounded retries, counter resets after a stable run).
   Manual Stop or window close never auto-reconnects.
-- Voice library (`voice/voices.py`): import RVC/Mimicore `.zip` or folders,
+- Voice library (`voice/voices.py`): import RVC/standard `.zip` or folders,
   registry `voice/voices/voices.json` (empty by default), demo voice from the
   release, delete, rename, default voice.
 - Voice training (`voice/voice_ui.py`, `voice/train_manager.py`): record from

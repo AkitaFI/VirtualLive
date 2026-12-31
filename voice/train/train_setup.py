@@ -6,9 +6,9 @@ Run inside the runtime kernel via `rvc_train.sh setup <account> <job_id>`:
 or detached with a status file; writes /content/train/engine/setup.json
 ({"state":"installing|done|failed","label":...,"updated":...}) and setup.log.
 
-Steps (same stack as Mimicore cloud training):
+Steps (the standard RVC v2 training stack):
   1. git clone IAHispano/Applio at pinned commit 821af89b... into engine/applio
-  2. copy/patch tools (mimicore_train.py, onnx_export.py, applio_patches.py)
+  2. copy/patch tools (standard_train.py, onnx_export.py, applio_patches.py)
   3. uv venv + `uv pip install -r requirements.txt onnx` (cu128 index); requires
      Python 3.12 or 3.11 — Colab's default 3.13 has no pinned scipy 1.18 /
      torch cu128 wheels, so the venv is created from /usr/bin/python3.12.
@@ -46,7 +46,7 @@ TOOLS = ENGINE / "tools"
 SETUP_JSON = ENGINE / "setup.json"
 SETUP_LOG = ENGINE / "setup.log"
 INSTALLED = ENGINE / "installed.json"
-MARKER_VERSION = {"applio": C.APPLIO_COMMIT, "tools": C.MIMICORE_COMMIT, "schema": 2}
+MARKER_VERSION = {"applio": C.APPLIO_COMMIT, "tools": C.STANDARD_TRAINER_VERSION, "schema": 2}
 
 _LOG_F = None
 
@@ -79,7 +79,7 @@ def _env() -> dict:
 def find_base_python() -> str:
     """Interpreter for the training venv.
 
-    Mimicore's notebook uses Colab's default python; we do the same when it is
+    Standard RVC training uses Colab's default python; we do the same when it is
     3.11-3.13 (current Colab is 3.13 and the pinned wheels resolve), otherwise
     fall back to /usr/bin/python3.12 (also present on Colab images).
     """
@@ -145,7 +145,7 @@ def check_installed() -> bool:
         return False
     if head != C.APPLIO_COMMIT:
         return False
-    if not (TOOLS / "mimicore_train.py").is_file() or not (TOOLS / "onnx_export.py").is_file():
+    if not (TOOLS / "standard_train.py").is_file() or not (TOOLS / "onnx_export.py").is_file():
         return False
     for kind in ("G", "D"):
         p = APPLIO / C.TITAN_SUBDIR / C.TITAN_NAMES[kind]
@@ -192,7 +192,7 @@ def step_clone() -> None:
 
 def step_tools() -> None:
     src_dirs = (HERE, HERE / "tools", HERE.parent / "trainer_ref", TOOLS)
-    for fn in ("mimicore_train.py", "onnx_export.py", "applio_patches.py"):
+    for fn in ("standard_train.py", "onnx_export.py", "applio_patches.py"):
         src = next((d / fn for d in src_dirs if (d / fn).is_file()), None)
         if src is None:
             raise RuntimeError("tool missing: %s" % fn)
@@ -213,7 +213,7 @@ def step_venv() -> None:
         return
     if VPY.is_file():
         log("venv incomplete; rebuilding")
-    # Try Colab's default python first (same as Mimicore's notebook), then 3.12/3.11.
+    # Try Colab's default python first (the standard RVC notebook does), then 3.12/3.11.
     candidates = [find_base_python()]
     for p in C.VENV_PYTHON_CANDIDATES:
         if os.path.isfile(p) and p not in candidates:
@@ -312,7 +312,7 @@ def main() -> int:
     try:
         write_setup("installing", "Cloning Applio engine")
         step_clone()
-        write_setup("installing", "Applying Mimicore tools and patches")
+        write_setup("installing", "Applying standard training tools and patches")
         step_tools()
         write_setup("installing", "Installing Python dependencies (torch + Applio)")
         step_venv()

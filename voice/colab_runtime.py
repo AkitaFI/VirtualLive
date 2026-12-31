@@ -1123,7 +1123,8 @@ def ensure_file_servers(log=None) -> bool:
         _popen_hidden([py, "-m", "http.server", str(HTTP_PORT), "--bind", "127.0.0.1",
                        "--directory", WS], stdout=fout, stderr=ferr, **kw)
         time.sleep(2)
-    # Upload receiver (training voice.zip) into <voice>/voices_incoming.
+    # Upload receiver (training voice.zip into <voice>/voices_incoming, training
+    # checkpoints into <voice>/train_jobs/<job_id>/ckpt).
     if not _url_ok("http://127.0.0.1:%d/health" % UPLOAD_PORT):
         say("запускаю приёмник загрузок %d…" % UPLOAD_PORT)
         py = sys.executable
@@ -1134,7 +1135,8 @@ def ensure_file_servers(log=None) -> bool:
         if not IS_WIN:
             kw["start_new_session"] = True
         _popen_hidden([py, os.path.join(HERE, "rvc_upload_server.py"), "--port", str(UPLOAD_PORT),
-                       "--dir", os.path.join(HERE, "voices_incoming")],
+                       "--dir", os.path.join(HERE, "voices_incoming"),
+                       "--jobs-dir", os.environ.get("RVC_TRAIN_JOBS") or os.path.join(HERE, "train_jobs")],
                       stdout=fout, stderr=ferr, **kw)
         time.sleep(1.5)
     return True
@@ -1713,7 +1715,7 @@ def _push_train_files(n: int, with_setup: bool, log=None) -> bool:
     ]
     if with_setup:
         items.append(("voice/train/train_setup.py", "/content/train/train_setup.py"))
-        for fn in ("mimicore_train.py", "onnx_export.py", "applio_patches.py"):
+        for fn in ("standard_train.py", "onnx_export.py", "applio_patches.py"):
             items.append(("voice/train/" + fn, "/content/train/tools/" + fn))
     for rel, dst in items:
         pull_from_pc(n, rel, dst, log=say)
@@ -1841,6 +1843,10 @@ def train_start(n: int, job_id: str, voice_id: str, run_name: str, voice_name: s
         "manifest": "http://127.0.0.1:%d/voice/train_jobs/%s/dataset_manifest.json" % (HTTP_PORT, job_id),
         "data": "http://127.0.0.1:%d/voice/train_jobs/%s/dataset" % (HTTP_PORT, job_id),
         "upload": "http://127.0.0.1:%d/upload" % UPLOAD_PORT,
+        # PC endpoints for cross-machine checkpoint resume: pull at start from the
+        # static server (19000), push the latest set to the receiver (19002).
+        "pc": "http://127.0.0.1:%d" % HTTP_PORT,
+        "ckpt": "http://127.0.0.1:%d" % UPLOAD_PORT,
     }
     out = vm_exec(n, (
         "import json, os, subprocess, time\n"
@@ -1862,6 +1868,7 @@ def train_start(n: int, job_id: str, voice_id: str, run_name: str, voice_name: s
         "    cmd = ['python3','-u','/content/train/train_runner.py','--job-id',a['job'],'--voice-id',a['voice'],"
         "'--name',a['name'],'--voice-name',a['vname'],'--epochs',str(a['epochs']),'--batch',str(a['batch']),"
         "'--manifest-url',a['manifest'],'--dataset-base-url',a['data'],'--upload-url',a['upload'],"
+        "'--pc-url',a['pc'],'--ckpt-url',a['ckpt'],'--ckpt-interval','90',"
         "'--engine','/content/train/engine','--jobs','/content/train/jobs']\n"
         "    open(jobdir + '/runner.out','w').close()\n"
         "    p = subprocess.Popen(['nohup'] + cmd, stdout=open(jobdir + '/runner.out','w'), stderr=subprocess.STDOUT,"
@@ -1947,7 +1954,7 @@ def train_cancel(n: int, job_id: str, run_name: str = "", log=None) -> tuple[boo
         "    try: cl = open('/proc/' + ent + '/cmdline', 'rb').read().decode('utf-8', 'replace')\n"
         "    except Exception: continue\n"
         "    if 'train_runner.py' in cl and ('--job-id\\x00' + job + '\\x00') in cl: pids.add(int(ent))\n"
-        "    if 'mimicore_train.py' in cl and rname and ('\\x00' + rname + '\\x00') in cl: pids.add(int(ent))\n"
+        "    if 'standard_train.py' in cl and rname and ('\\x00' + rname + '\\x00') in cl: pids.add(int(ent))\n"
         "pids.discard(os.getpid())\n"
         "for pid in pids:\n"
         "    try: os.killpg(os.getpgid(pid), signal.SIGTERM)\n"

@@ -154,7 +154,7 @@ FFmpeg's terms yourself.
 | **Deep-Live-Cam (DLC)** — <https://github.com/hacksider/Deep-Live-Cam> | **AGPL-3.0** (Copyright © hacksider) | **No code is copied.** The "DLC look" features in `faceswap/dlc_look.py` (soft DLC mask, forehead/mouth masks, Poisson blending, opacity, sharpness, colour matching, frame interpolation) are an **independent implementation of equivalent algorithms** written for VirtualLive. DLC was used only as a behavioural/visual reference. |
 | **RVC WebUI** | MIT | Training notebooks in `voice/train/` are written for this project; the RVC inference engine here is an independent ONNX implementation (`voice/rvc_onnx.py`). No RVC WebUI code is bundled. |
 | **InsightFace Python package** | MIT | Installed from PyPI (`insightface==2.2`); used as a library (FaceAnalysis, inswapper model zoo, ArcFace). |
-| **Mimicore / other RVC tooling** | — | Not bundled; VirtualLive only imports standard RVC/Mimicore `.zip` export layouts. |
+| **Standard RVC tooling** | — | Not bundled; VirtualLive only imports standard RVC/standard `.zip` export layouts. |
 
 ---
 

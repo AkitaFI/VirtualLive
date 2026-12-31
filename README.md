@@ -35,6 +35,7 @@ cloud.
 - [Platform status and honest limitations](#platform-status-and-honest-limitations)
 - [Building from source](#building-from-source)
 - [Troubleshooting](#troubleshooting)
+- [MCP: let an AI speak with your voice](#mcp-let-an-ai-speak-with-your-voice)
 - [License and third parties](#license-and-third-parties)
 
 ---
@@ -48,7 +49,7 @@ cloud.
 - Two modes: **Colab T4** (free Google GPU, your own account) or **local**
   (this PC's GPU via DirectML/CUDA/CoreML, or CPU).
 - Low-latency streaming Rust client (`rvc-client`); Python client as fallback.
-- Voices: demo voice from the release, `.zip`/folder import (RVC/Mimicore
+- Voices: demo voice from the release, `.zip`/folder import (RVC/standard
   export), direct-URL download.
 - Train your own voice on a Colab T4 (recordings → dataset → training →
   automatic import of the finished voice).
@@ -85,6 +86,10 @@ cloud.
 ---
 
 ## How it works
+
+![How VirtualLive works: PC → VirtualLive → Google account → Colab T4 + Google Drive → VirtualLive → VB-Audio Virtual Cable → games, Discord, streams](docs/architecture.jpg)
+
+> Diagram: **PC** → microphone input → **VirtualLive** (capture and send voice) → **Google account** (authorization) → **Google Colab T4** (AI processing & training) + **Google Drive** (model storage) → **VirtualLive** (receive processed voice) → **VB-Audio Virtual Dynamic** (virtual microphone) → games, Discord, streams. Latency: **0.5–1 s.**
 
 ```
 ┌──────────────────────── VirtualLive (your PC) ─────────────────────────┐
@@ -613,3 +618,45 @@ log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
 [Русский README](README_RU.md) · [Third parties](THIRD_PARTY.md) ·
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) ·
 [Changelog](CHANGELOG.md)
+
+
+---
+
+## MCP: let an AI speak with your voice
+
+The repo ships an MCP (Model Context Protocol) server so an AI client (Claude
+Desktop, Cursor, DeepSeek Harness or any MCP client) can **speak through your
+installed RVC voice** or convert audio files.
+
+Tools (`mcp/virtuallive_mcp.py`, standard library only):
+
+- `list_voices` — installed voices;
+- `voice_status` — local engine/model readiness;
+- `convert_audio` — convert WAV/MP3/… to a chosen voice locally
+  (DirectML/CUDA/CoreML/CPU, no Colab);
+- `speak` — text → TTS (Windows SAPI / macOS `say` / Linux `espeak-ng`) →
+  RVC voice → WAV/MP3, optionally played;
+- `set_default_voice` — pick the default voice.
+
+Connect it (Claude Desktop / Cursor example; full guide in
+[mcp/README.md](mcp/README.md)):
+
+```json
+{
+  "mcpServers": {
+    "virtuallive": {
+      "command": "C:\\Users\\<you>\\AppData\\Local\\Programs\\VirtualLive\\runtime\\python\\python.exe",
+      "args": ["C:\\Users\\<you>\\AppData\\Local\\Programs\\VirtualLive\\mcp\\virtuallive_mcp.py"],
+      "env": { "VL_ROOT": "C:\\Users\\<you>\\AppData\\Local\\Programs\\VirtualLive" }
+    }
+  }
+}
+```
+
+Then just ask: "Speak this with my voice: Hello! This is my new voice" — the AI
+calls `speak` and returns an audio file.
+
+> The MCP server runs **locally**: text and audio never leave your machine except
+> through your own AI client. Voice models are installed by you; consent and
+> licensing for each voice are your responsibility.
+

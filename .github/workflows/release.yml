@@ -95,7 +95,9 @@ jobs:
             "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
           ) | Where-Object { Test-Path $_ }
           if (-not $cands) { throw "ISCC.exe not found after choco install" }
-          $iscc = $cands[0]
+          # NB: a single match from Where-Object is a scalar string; @() keeps it an array
+          # (otherwise $cands[0] would return the first character, e.g. "C").
+          $iscc = @($cands)[0]
           Write-Host "ISCC: $iscc"
           "$iscc" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           "ISCC_PATH=$iscc" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
@@ -121,7 +123,7 @@ jobs:
         shell: pwsh
         run: |
           $py = "runtime\python\python.exe"
-          & $py -c "import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface, cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm, keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli; import onnxruntime as ort; print('providers:', ort.get_available_providers()); assert any('CPU' in p for p in ort.get_available_providers()); print('RUNTIME_IMPORTS_OK')"
+          & $py -c "import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface, cv2, imageio_ffmpeg, pyvirtualcam, onnx, skimage, tqdm, keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli; import onnxruntime as ort; print('providers:', ort.get_available_providers()); assert any('CPU' in p for p in ort.get_available_providers()); print('RUNTIME_IMPORTS_OK')"
           if ($LASTEXITCODE -ne 0) { throw "runtime import smoke failed" }
           & $py -c "import sys; sys.path.insert(0, '.'); import vl.paths as p; print('runtime_python:', p.runtime_python()); assert p.runtime_has_bundled()"
 
@@ -208,7 +210,7 @@ jobs:
         run: |
           runtime/python/bin/python3 - <<'PY'
           import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface
-          import cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm
+          import cv2, imageio_ffmpeg, pyvirtualcam, onnx, skimage, tqdm
           import keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli
           import onnxruntime as ort
           print("providers:", ort.get_available_providers())
@@ -260,7 +262,7 @@ jobs:
   # ---------------------------------------------------------------------------
   macos-arm64:
     name: macOS arm64 (dmg + zip)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
@@ -292,7 +294,7 @@ jobs:
         run: |
           runtime/python/bin/python3 - <<'PY'
           import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface
-          import cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm
+          import cv2, imageio_ffmpeg, pyvirtualcam, onnx, skimage, tqdm
           import keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli
           import onnxruntime as ort
           print("providers:", ort.get_available_providers())
@@ -376,7 +378,7 @@ jobs:
         run: |
           runtime/python/bin/python3 - <<'PY'
           import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface
-          import cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm
+          import cv2, imageio_ffmpeg, pyvirtualcam, onnx, skimage, tqdm
           import keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli
           import onnxruntime as ort
           print("providers:", ort.get_available_providers())

@@ -105,9 +105,11 @@ if [ "$SKIP_PIP" = "0" ]; then
     "$PY_BIN" - <<'PY'
 import importlib, sys
 mods = ["customtkinter", "PIL", "numpy", "scipy", "sounddevice", "soundfile", "requests",
-        "insightface", "cv2", "imageio_ffmpeg", "pyvirtualcam", "cv2_enumerate_cameras",
+        "insightface", "cv2", "imageio_ffmpeg", "pyvirtualcam",
         "onnx", "skimage", "tqdm", "keyring", "keyrings.alt", "google_auth_oauthlib",
         "colab_cli", "colab_cli.cli", "onnxruntime"]
+if sys.platform != "darwin":
+    mods.append("cv2_enumerate_cameras")
 for m in mods:
     importlib.import_module(m)
 import onnxruntime as ort

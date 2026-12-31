@@ -1,11 +1,11 @@
-"""Mimicore RVC v2 trainer. Runs INSIDE the Training Pack's own Python (PyTorch CUDA + patched Applio); started by
-the Mimicore app (src-tauri/src/trainer.rs) with cwd = <pack>/applio.
+"""Стандартный RVC v2 trainer (standard RVC v2 trainer). Runs INSIDE the engine's own Python (PyTorch CUDA + patched
+Applio); started on the Colab T4 runtime by train_runner.py with cwd = <engine>/applio.
 
-    python mimicore_train.py --name=NAME --dataset DIR --runs DIR --out DIR --epochs 250 --batch 8 [--tools DIR] [--fresh]
+    python standard_train.py --name=NAME --dataset DIR --runs DIR --out DIR --epochs 250 --batch 8 [--tools DIR] [--fresh]
                              [--owner "exact voice name"] [--no-gpu-cache]
 
-Steps (same as Mimicore's TrainJob): slice/clean audio -> ContentVec + RMVPE features -> train from the TITAN 48 kHz
-base model -> faiss index -> export voice.onnx / index.npy / meta.json into --out (Mimicore's RVC voice format).
+Steps (the standard RVC training pipeline): slice/clean audio -> ContentVec + RMVPE features -> train from the TITAN 48 kHz
+base model -> faiss index -> export voice.onnx / index.npy / meta.json into --out (the standard RVC voice format).
 Progress for the app: lines starting with "@@" + JSON ({"step": n, "of": 5, "label": ...}, {"epoch": n}, {"done": dir}).
 Re-running with the same --name continues from the last checkpoint; --fresh deletes that run folder first and starts
 again from the base model (what a brand-new training of an existing name should pass). With --owner the run folder
@@ -103,8 +103,8 @@ def run(args):
     if disk_full:
         if os.name != "nt":
             raise SystemExit("Training ran out of disk space on the cloud machine. Free up space and start again.")
-        raise SystemExit("Training ran out of disk space. Mimicore keeps checkpoints and logs in "
-                         "%LOCALAPPDATA%\\Mimicore\\training on the system drive (C:). Free up at least 10 GB there, then "
+        raise SystemExit("Training ran out of disk space. Checkpoints and logs are kept in "
+                         "the engine's training folder on the system drive (C:). Free up at least 10 GB there, then "
                          "start again. With the same recordings it continues from the last saved epoch.")
     if oom:
         if os.name != "nt":
@@ -381,8 +381,8 @@ def best_checkpoint(run_dir, cps):
         return cps[-1]
 
 
-OWNER_FILE = "mimicore_owner.json"
-# {} is the other voice's exact name (a locale pattern key, the same sentence as trainer.rs other_owner_message). It names that voice
+OWNER_FILE = "standard_owner.json"
+# {} is the other voice's exact name. It names that voice
 # because "use a different name" cannot help when names share an id: every name without Latin letters becomes "voice".
 OTHER_OWNER = ("The voice \u201c{}\u201d has an unfinished training that uses the same folder. Train that voice again to finish it "
                "first, or add a few Latin letters (A\u2013Z) to this voice's name.")
@@ -563,7 +563,7 @@ def main():
 
     onnx_export.export_voice(out, "fp16", out / pth.name)
     meta = json.loads((out / "meta.json").read_text())
-    meta.update(source="mimicore-trainer", version="v2", epochs=best_epoch, trained_epochs=cps[-1][0],
+    meta.update(source="standard-trainer", version="v2", epochs=best_epoch, trained_epochs=cps[-1][0],
                 base="rvc_v2_official" if a.basis == "rvcv2" else "titan_medium",
                 # The faiss index holds the ContentVec features of the recordings (extract_index reads the extracted
                 # features, never a checkpoint), so it is identical whichever epoch voice.onnx was exported from.

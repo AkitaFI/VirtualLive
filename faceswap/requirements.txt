@@ -41,9 +41,6 @@ onnxruntime-directml==1.24.4 ; sys_platform == "win32" and platform_machine == "
 onnxruntime==1.23.2 ; sys_platform == "darwin" or sys_platform == "linux"
 opencv-python-headless==5.1.0.95 ; sys_platform == "win32" or sys_platform == "linux"
 opencv-python-headless==4.14.0.94 ; sys_platform == "darwin"
-# cv2-enumerate-cameras на macOS использует AVFoundation через pyobjc.
-pyobjc-framework-AVFoundation==13.1 ; sys_platform == "darwin"
-
 # --- веб-камера: виртуальная камера и имена устройств ---
 pyvirtualcam==0.15.0
-cv2-enumerate-cameras==1.4.0
+cv2-enumerate-cameras==1.4.0 ; sys_platform != "darwin"

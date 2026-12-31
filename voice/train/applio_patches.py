@@ -16,8 +16,8 @@ apply step must fail loudly rather than ship a pack that breaks non-ASCII Window
 import sys
 from pathlib import Path
 
-# (file, old, new, mode): mode "required" — a missing/changed anchor is a hard error because Mimicore still needs
-# the fix; mode "legacy" — fixed differently upstream, skipping it is fine.
+# (file, old, new, mode): mode "required" — a missing/changed anchor is a hard error because the standard
+# pipeline still needs the fix; mode "legacy" — fixed differently upstream, skipping it is fine.
 PATCHES = [
     ("rvc/train/process/extract_index.py",  # faiss opens files with narrow fopen: non-ASCII paths fail. Python IO.
      "    faiss.write_index(index_added, index_filepath_added)",
@@ -46,7 +46,7 @@ PATCHES = [
     ("rvc/infer/infer.py",  # ...then drop the top-level import
      "from pedalboard import (\n    Pedalboard,\n    Chorus,\n    Distortion,\n    Reverb,\n    PitchShift,\n    Limiter,\n"
      "    Gain,\n    Bitcrush,\n    Clipping,\n    Compressor,\n    Delay,\n)\n",
-     "# pedalboard (GPLv3) is imported lazily in post_process_audio - Mimicore never enables post-processing.\n",
+     "# pedalboard (GPLv3) is imported lazily in post_process_audio - the standard pipeline never enables post-processing.\n",
      "legacy"),
 ]
 
