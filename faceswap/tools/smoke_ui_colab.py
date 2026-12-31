@@ -3,12 +3,16 @@
 
 Verifies that selecting «Colab T4» in the UI actually routes the job through
 ColabT4Backend, the status/preview/result are updated, and the output file is
-written. Needs a working Colab account (rvc-cloud/wincolab stack).
+written. Needs a working Colab account (voice/colab_runtime stack).
 
-Run: .venv\\Scripts\\python.exe tools\\smoke_ui_colab.py
+Samples are not shipped in git: pass --src/--dst or put test photos into
+faceswap/samples/ (photo_new.jpg, src2.jpg).
+
+Run: .venv\\Scripts\\python.exe tools\\smoke_ui_colab.py [--src ...] [--dst ...]
 """
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 import time
@@ -17,7 +21,23 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
 
 from engine import OUTPUTS_DIR, SAMPLES_DIR  # noqa: E402
-from ui import FaceSwapApp  # noqa: E402
+from fs_tab import FaceSwapTab  # noqa: E402
+
+
+import customtkinter as ctk  # noqa: E402
+
+
+def _make_tab():
+    """Create a withdrawn CTk root with the embeddable FaceSwapTab inside."""
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("dark-blue")
+    root = ctk.CTk()
+    root.withdraw()
+    tab = FaceSwapTab(root)
+    tab.pack(fill="both", expand=True)
+    root.update()
+    tab._test_root = root
+    return tab
 
 
 def pump(app, seconds: float) -> None:
@@ -44,16 +64,19 @@ def wait_until(app, predicate, timeout: float = 480.0) -> bool:
 
 
 def main() -> int:
-    src = os.path.join(SAMPLES_DIR, "photo_new.jpg")
-    dst = os.path.join(SAMPLES_DIR, "src2.jpg")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default=os.path.join(SAMPLES_DIR, "photo_new.jpg"))
+    ap.add_argument("--dst", default=os.path.join(SAMPLES_DIR, "src2.jpg"))
+    a = ap.parse_args()
+    src, dst = a.src, a.dst
     if not os.path.isfile(src) or not os.path.isfile(dst):
         print("FAIL: sample images missing")
         return 2
 
-    app = FaceSwapApp(start_hidden=True)
+    app = _make_tab()
     try:
         pump(app, 0.4)
-        print("title:", app.title())
+        print("title:", app._test_root.title())
         print("default where:", app.where_seg.get())
         assert app.where_seg.get() == "Colab T4", "Colab T4 must be the default"
 
@@ -105,10 +128,8 @@ def main() -> int:
         return 1
     finally:
         try:
-            app._cancel_event.set()
-            if app._webcam_stop is not None:
-                app._webcam_stop.set()
-            app.destroy()
+            app.shutdown()
+            app._test_root.destroy()
         except Exception:
             pass
 

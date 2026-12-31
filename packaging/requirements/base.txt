@@ -1,0 +1,33 @@
+# VirtualLive runtime dependencies — common set (Python 3.11)
+# Installed into the bundled python-build-standalone runtime by
+# packaging/windows/stage-runtime.ps1 and .github/workflows/release.yml.
+# Verified against PyPI wheels for cp311 (win_amd64 / manylinux x86_64 /
+# macOS arm64 + x86_64) — see packaging/requirements/README.md.
+#
+# GUI
+customtkinter==6.0.0
+Pillow==13.0.0
+darkdetect==0.8.0
+
+# Numerics / DSP
+numpy==2.4.6
+scipy==1.17.1
+sounddevice==0.5.6
+soundfile==0.14.0
+requests==2.34.2
+
+# Video / camera / ffmpeg
+imageio-ffmpeg==0.8.2
+pyvirtualcam==0.15.0
+cv2-enumerate-cameras==1.4.0
+
+# InsightFace 2.2 runtime deps (the insightface package itself is installed
+# separately with --no-deps so that opencv-python and the CPU onnxruntime
+# pulled by its metadata are not installed next to our chosen builds:
+# opencv-python-headless and onnxruntime-directml / onnxruntime).
+#   win.txt / linux.txt / mac.txt -> OS-specific onnxruntime + opencv
+#   colab.txt                     -> Google Colab CLI + OAuth/keyring stack
+onnx==1.24.0
+scikit-image==0.26.0
+tqdm==4.70.2
+imageio==2.39.0

@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
-"""AI Face Swap engine (InsightFace + ONNX Runtime).
+"""VirtualLive — face swap engine (InsightFace + ONNX Runtime).
 
 Supports:
   * photo -> photo swap
   * video -> video swap (audio preserved via bundled ffmpeg, if available)
   * webcam preview with asynchronous swap (experimental)
 
-The module is UI-agnostic: the CustomTkinter UI in ui.py and the smoke tests
-in tools/ use the same FaceSwapEngine / run_webcam entry points.
+The module is UI-agnostic: the CustomTkinter tab in fs_tab.py and the smoke
+tests in tools/ use the same FaceSwapEngine / run_webcam entry points.
 
 Only local files under faceswap/ are used; nothing is uploaded anywhere.
+
+Cross-platform (Windows / macOS / Linux):
+  * providers: Windows DirectML -> CUDA -> CPU; macOS CoreML -> CPU;
+    Linux CUDA -> CPU;
+  * camera backends: DirectShow (Windows), AVFoundation (macOS), V4L2 (Linux);
+  * paths: everything lives under the faceswap/ directory; the models dir can
+    be overridden with ``VL_FS_MODELS`` / ``FS_MODELS`` (see vl/paths.py).
 """
 from __future__ import annotations
 
@@ -31,10 +38,17 @@ if TYPE_CHECKING:  # pragma: no cover - typing only (dlc_look is imported lazily
     from dlc_look import LookOptions
 
 # ---------------------------------------------------------------------------
-# Paths
+# Paths (same defaults as vl/paths.py; the engine also works standalone/Colab)
 # ---------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODELS_DIR = os.path.join(BASE_DIR, "models")
+
+
+def _env_dir(name: str, default: str) -> str:
+    val = (os.environ.get(name) or "").strip()
+    return os.path.abspath(os.path.expanduser(val)) if val else default
+
+
+MODELS_DIR = _env_dir("VL_FS_MODELS", _env_dir("FS_MODELS", os.path.join(BASE_DIR, "models")))
 INSIGHTFACE_ROOT = os.path.join(MODELS_DIR, "insightface")
 SWAPPER_PATH = os.path.join(MODELS_DIR, "inswapper_128.onnx")
 BUFFALO_DIR = os.path.join(INSIGHTFACE_ROOT, "models", "buffalo_l")
@@ -48,7 +62,68 @@ IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff")
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wmv")
 
 for _d in (OUTPUTS_DIR, LOGS_DIR):
-    os.makedirs(_d, exist_ok=True)
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Platform helpers
+# ---------------------------------------------------------------------------
+def platform_name() -> str:
+    """'windows' | 'macos' | 'linux' (plain string, no extra imports)."""
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def is_windows() -> bool:
+    return platform_name() == "windows"
+
+
+def is_macos() -> bool:
+    return platform_name() == "macos"
+
+
+def is_linux() -> bool:
+    return platform_name() == "linux"
+
+
+def camera_backend() -> int:
+    """Preferred OpenCV capture backend for this OS (0 = OpenCV default)."""
+    try:
+        if is_windows():
+            return int(getattr(cv2, "CAP_DSHOW", 700))
+        if is_macos():
+            return int(getattr(cv2, "CAP_AVFOUNDATION", 1200))
+        return int(getattr(cv2, "CAP_V4L2", 200))
+    except Exception:
+        return 0
+
+
+def no_window_flags() -> int:
+    """subprocess creation flags that hide a console window (Windows only)."""
+    if platform_name() == "windows":
+        return int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0)
+    return 0
+
+
+def provider_order() -> Tuple[str, ...]:
+    """Execution-provider preference for the local engine on this OS.
+
+    Windows: DirectML (AMD/Intel/NVIDIA via DX12) -> CUDA -> CPU.
+    macOS:   CoreML (Neural Engine / Metal) -> CPU.
+    Linux:   CUDA (onnxruntime-gpu) -> CPU.
+    """
+    p = platform_name()
+    if p == "windows":
+        return ("DmlExecutionProvider", "CUDAExecutionProvider")
+    if p == "macos":
+        return ("CoreMLExecutionProvider",)
+    return ("CUDAExecutionProvider",)
 
 
 # ---------------------------------------------------------------------------
@@ -104,19 +179,21 @@ def available_providers() -> List[str]:
 
 
 def pick_providers(preferred: Optional[Sequence[str]] = None) -> List[object]:
-    """Choose execution providers: DirectML -> CUDA -> CPU (first available).
+    """Choose execution providers for this OS (first available wins).
 
+    Windows: DirectML -> CUDA -> CPU; macOS: CoreML -> CPU; Linux: CUDA -> CPU.
     Returns a list suitable for onnxruntime.InferenceSession(providers=...) and
     insightface's FaceAnalysis(providers=...). CPU is always appended as fallback.
     """
     avail = available_providers()
-    order = preferred or ("DmlExecutionProvider", "CUDAExecutionProvider")
+    order = tuple(preferred) if preferred else provider_order()
     for name in order:
-        if name in avail:
-            # DirectML must be given as a tuple to enable the EP properly.
-            if name in ("DmlExecutionProvider", "CUDAExecutionProvider"):
-                return [(name, {}), "CPUExecutionProvider"]
-            return [name, "CPUExecutionProvider"]
+        if name not in avail:
+            continue
+        # DirectML/CUDA must be given as a tuple to enable the EP properly.
+        if name in ("DmlExecutionProvider", "CUDAExecutionProvider"):
+            return [(name, {}), "CPUExecutionProvider"]
+        return [name, "CPUExecutionProvider"]
     return ["CPUExecutionProvider"]
 
 
@@ -125,6 +202,26 @@ def provider_label(providers: Sequence[object]) -> str:
     for p in providers:
         names.append(p[0] if isinstance(p, (tuple, list)) else str(p))
     return " -> ".join(names)
+
+
+def resolve_buffalo_dir(models_dir: Optional[str] = None) -> Optional[str]:
+    """Find the buffalo_l directory under a face-swap models dir.
+
+    Two layouts are supported:
+      * ``<models>/buffalo_l``                     (installer / fs_bootstrap)
+      * ``<models>/insightface/models/buffalo_l``  (legacy local layout)
+    Returns the directory containing ``det_10g.onnx`` or None.
+    """
+    root = models_dir or MODELS_DIR
+    cands = [
+        os.path.join(root, "buffalo_l"),
+        os.path.join(root, "insightface", "models", "buffalo_l"),
+        os.path.join(root, "models", "buffalo_l"),
+    ]
+    for cand in cands:
+        if os.path.isfile(os.path.join(cand, "det_10g.onnx")):
+            return cand
+    return None
 
 
 def find_ffmpeg() -> Optional[str]:
@@ -142,16 +239,17 @@ def find_ffmpeg() -> Optional[str]:
 
 def _run(cmd: List[str], timeout: int = 900) -> Tuple[int, str]:
     """Run a command without opening a console window; returns (rc, stderr tail)."""
-    creationflags = 0
-    if os.name == "nt":
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    kwargs: Dict[str, object] = {}
+    flags = no_window_flags()
+    if flags:
+        kwargs["creationflags"] = flags
     try:
         proc = subprocess.run(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
-            creationflags=creationflags,
+            **kwargs,
         )
         err = proc.stderr.decode("utf-8", errors="replace")
         return proc.returncode, err
@@ -304,6 +402,7 @@ class FaceSwapEngine:
     ) -> None:
         self.models_root = models_root or INSIGHTFACE_ROOT
         self.swapper_path = swapper_path or SWAPPER_PATH
+        self._models_dir = MODELS_DIR
         self.det_size = int(det_size)
         self.det_thresh = float(det_thresh)
         self.fallback_det_thresh = fallback_det_thresh
@@ -349,22 +448,63 @@ class FaceSwapEngine:
                 return
             self._load()
 
+    def _resolve_models_dir(self) -> str:
+        """Models dir used for buffalo_l / enhancer lookups.
+
+        Explicit constructor overrides win; otherwise the directory that holds
+        ``inswapper_128.onnx`` (or the env/default models dir) is used.
+        """
+        try:
+            sw = os.path.dirname(os.path.abspath(self.swapper_path))
+            if os.path.basename(os.path.abspath(self.swapper_path)).lower() == "inswapper_128.onnx":
+                return sw
+        except Exception:
+            pass
+        return MODELS_DIR
+
+    def _buffalo_dir(self) -> Optional[str]:
+        """Locate buffalo_l (flat ``models/buffalo_l`` or legacy insightface layout)."""
+        cands = []
+        # An explicit models_root (e.g. a temp dir) is checked first.
+        try:
+            root = os.path.abspath(self.models_root)
+            cands += [
+                os.path.join(root, "models", "buffalo_l"),
+                os.path.join(root, "buffalo_l"),
+                root,
+            ]
+        except Exception:
+            pass
+        cands += [
+            os.path.join(self._resolve_models_dir(), "buffalo_l"),
+            os.path.join(self._resolve_models_dir(), "insightface", "models", "buffalo_l"),
+            BUFFALO_DIR,
+        ]
+        for cand in cands:
+            if os.path.isfile(os.path.join(cand, "det_10g.onnx")):
+                return cand
+        return None
+
     def _load(self) -> None:
         import insightface
         from insightface.app import FaceAnalysis
 
-        if not os.path.isdir(BUFFALO_DIR):
+        buffalo_dir = self._buffalo_dir()
+        if not buffalo_dir:
             raise RuntimeError(
-                f"Модели buffalo_l не найдены: {BUFFALO_DIR}. "
-                "Распакуйте models/buffalo_l.zip в models/insightface/models/buffalo_l/"
+                f"Модели buffalo_l не найдены в {MODELS_DIR}. "
+                "Скачайте модели во вкладке «Установка» (или распакуйте "
+                "models/buffalo_l.zip в models/buffalo_l/)."
             )
         if not os.path.isfile(self.swapper_path):
             raise RuntimeError(f"Модель inswapper не найдена: {self.swapper_path}")
 
         t0 = time.time()
         self.log(f"Загрузка моделей (провайдеры: {self.provider_names})…")
+        # Passing the absolute buffalo_l directory as `name` makes insightface
+        # use it directly (no ~/.insightface lookup and no network download).
         self._app = FaceAnalysis(
-            name="buffalo_l",
+            name=buffalo_dir,
             root=self.models_root,
             providers=self.providers,
             allowed_modules=["detection", "recognition"],
@@ -543,7 +683,7 @@ class FaceSwapEngine:
         if self._enhancer is None:
             try:
                 from blending import FaceEnhancer, enhancer_model_path
-                path = enhancer_model_path(os.path.join(BASE_DIR, "models"))
+                path = enhancer_model_path(self._resolve_models_dir())
                 if not os.path.isfile(path):
                     raise RuntimeError(
                         f"gfpgan-1024.onnx не найден ({path}). Скачайте его или "
@@ -881,11 +1021,11 @@ class FaceSwapEngine:
     def list_cameras(max_index: int = 5) -> List[int]:
         """Probe camera indices; returns those that open (may be empty)."""
         found: List[int] = []
+        backend = camera_backend()
         for idx in range(max_index):
             cap = None
             try:
-                backend = cv2.CAP_DSHOW if os.name == "nt" else 0
-                cap = cv2.VideoCapture(idx, backend)
+                cap = cv2.VideoCapture(idx, backend) if backend else cv2.VideoCapture(idx)
                 if cap is not None and cap.isOpened():
                     ok, frame = cap.read()
                     if ok and frame is not None and frame.size > 0:
@@ -908,7 +1048,7 @@ def run_webcam(
     which: str = "largest",
     det_size: int = 320,
     face_index: int = 0,
-    window_name: str = "AI Face Swap — камера (q / ESC — выход)",
+    window_name: str = "VirtualLive · Замена лиц — камера (q / ESC — выход)",
     stop_event: Optional[threading.Event] = None,
     status_cb: Optional[Callable[[str], None]] = None,
     async_swap: bool = True,
@@ -919,9 +1059,9 @@ def run_webcam(
     """Live webcam preview with swap.
 
     The swap model runs in a background thread (only the newest frame is kept),
-    while the preview runs at detection speed. On a T600 the face itself
-    refreshes only as fast as inswapper runs (~2-4 fps), so movement looks
-    delayed — this is expected and reported in the README.
+    while the preview runs at detection speed. On a small (4 GB) GPU the face
+    itself refreshes only as fast as inswapper runs (~2-4 fps), so movement
+    looks delayed — this is expected and reported in the docs.
 
     ``look`` (optional ``dlc_look.LookOptions``) enables the DLC-equivalent
     look (soft mask, forehead/mouth masks, Poisson, opacity, sharpness,
@@ -954,9 +1094,10 @@ def run_webcam(
             )
         source_face = faces[max(0, min(int(face_index), len(faces) - 1))].face
 
-        backend = cv2.CAP_DSHOW if os.name == "nt" else 0
-        cap = cv2.VideoCapture(camera_index, backend)
+        backend = camera_backend()
+        cap = cv2.VideoCapture(camera_index, backend) if backend else cv2.VideoCapture(camera_index)
         if cap is None or not cap.isOpened():
+            # Retry with the OpenCV default backend (0 = auto).
             cap = cv2.VideoCapture(camera_index)
         if cap is None or not cap.isOpened():
             raise RuntimeError(
@@ -990,7 +1131,6 @@ def run_webcam(
             while not stop_worker.is_set():
                 with latest_lock:
                     job = latest["job"]
-                    gen = latest["generation"]
                     latest["job"] = None
                 if job is None:
                     time.sleep(0.005)
@@ -1002,8 +1142,10 @@ def run_webcam(
                             frame, target_face, source_face, paste_back=False
                         )
                     with latest_lock:
-                        if latest["generation"] == gen:
-                            latest["result"] = (bgr_fake, M, target_face)
+                        # Publish the newest completed swap (the main loop only
+                        # keeps the latest job and pastes with the current
+                        # frame alignment; see the DLC-look / feather paths).
+                        latest["result"] = (bgr_fake, M, target_face)
                 except Exception:
                     pass
 
@@ -1073,11 +1215,18 @@ def run_webcam(
                         else:
                             try:
                                 from blending import swap_paste as _swap_paste
-                                out = _swap_paste(
-                                    frame, bgr_fake, M, result_face,
-                                    mode="feather", color_match=engine.color_match,
-                                )
-                                did_swap = True
+                                same = True
+                                try:
+                                    from dlc_look import is_same_target
+                                    same = is_same_target(result_face, last_face)
+                                except Exception:
+                                    same = True
+                                if same:
+                                    out = _swap_paste(
+                                        frame, bgr_fake, M, last_face,
+                                        mode="feather", color_match=engine.color_match,
+                                    )
+                                    did_swap = True
                             except Exception:
                                 out = frame
                 else:
@@ -1177,5 +1326,6 @@ __all__ = [
     "pick_providers", "available_providers", "find_ffmpeg",
     "timestamp_name", "unique_path", "BASE_DIR", "MODELS_DIR",
     "INSIGHTFACE_ROOT", "SWAPPER_PATH", "OUTPUTS_DIR", "SAMPLES_DIR",
-    "IMAGE_EXTS", "VIDEO_EXTS",
+    "IMAGE_EXTS", "VIDEO_EXTS", "platform_name", "camera_backend",
+    "provider_order", "resolve_buffalo_dir", "no_window_flags",
 ]

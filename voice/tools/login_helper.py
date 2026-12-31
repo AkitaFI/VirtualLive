@@ -1,18 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Native Windows OAuth login for an additional Google account (colab-cli).
+"""OAuth login helper for an additional Google account (colab-cli) — Windows/macOS/Linux.
 
 Uses the loopback redirect (http://localhost:<port>/) so the flow completes in
 the user's normal browser without copy-pasting codes, stores the OAuth token in
-the account's own plaintext keyring file (winaccounts/accountN/) and writes
+the account's own plaintext keyring file (voice/accounts/accountN/) and writes
 email.txt.
 
-Run with the pycolab interpreter:
-    rvc-cloud\\pycolab\\Scripts\\python.exe tools\\win_login.py --account 2 --port 18765
-Prints AUTH_URL: <url>, then LOGIN_OK: <email>.
+Run with an interpreter that has colab_cli + google-auth-oauthlib (the bundled
+runtime python in the installed build, or the legacy voice/pycolab venv in a
+dev checkout):
+
+    runtime/python/python.exe voice/tools/login_helper.py --account 2 --port 18765
+    voice/pycolab/Scripts/python.exe voice/tools/login_helper.py --account 2 --port 18765
+
+Prints AUTH_URL: <url>, then LOGIN_OK: <email> (or LOGIN_ERROR/LOGIN_TIMEOUT).
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -21,30 +27,65 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
+IS_WIN = os.name == "nt"
+
 
 def _root() -> str:
+    """voice/ directory (the module lives in voice/tools/)."""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _colab_pkg() -> str:
+def _find_colab_cli() -> str:
+    """Directory of the colab_cli package: import first, then known locations.
+
+    Installed builds put colab_cli into the bundled runtime python, so a plain
+    ``import colab_cli`` works there; a dev checkout may only have the legacy
+    voice/pycolab venv whose site-packages is found by walking the venv.
+    """
+    try:
+        spec = importlib.util.find_spec("colab_cli")
+    except Exception:  # noqa: BLE001
+        spec = None
+    if spec is not None:
+        if spec.submodule_search_locations:
+            for p in spec.submodule_search_locations:
+                if os.path.isdir(p):
+                    return p
+        if spec.origin and os.path.isfile(spec.origin):
+            return os.path.dirname(spec.origin)
     here = _root()
-    for c in (
+    cands = [
         os.path.join(here, "pycolab", "Lib", "site-packages", "colab_cli"),
-    ):
+        os.path.join(here, "pycolab", "lib", "python3.11", "site-packages", "colab_cli"),
+        os.path.join(here, "pycolab", "lib", "python3.12", "site-packages", "colab_cli"),
+        os.path.join(os.path.dirname(here), "runtime", "python", "Lib", "site-packages", "colab_cli"),
+    ]
+    for c in cands:
         if os.path.isdir(c):
             return c
-    raise FileNotFoundError("colab_cli package not found under rvc-cloud/pycolab")
+    # glob the venv site-packages for any pythonX.Y directory (macOS/Linux/Windows)
+    for base in (os.path.join(here, "pycolab"), os.path.join(os.path.dirname(here), "runtime", "python")):
+        for pattern in ("Lib/site-packages", "lib/python*/site-packages"):
+            import glob
+            for sp in glob.glob(os.path.join(base, pattern)):
+                c = os.path.join(sp, "colab_cli")
+                if os.path.isdir(c):
+                    return c
+    return ""
 
 
 def find_config() -> dict:
-    for c in (
-        os.path.join(_colab_pkg(), "oauth_config.json"),
-        os.path.expanduser("~/.colab-cli-oauth-config.json"),
-    ):
+    """OAuth client config: colab_cli/oauth_config.json, or ~/.colab-cli-oauth-config.json."""
+    pkg = _find_colab_cli()
+    cands = []
+    if pkg:
+        cands.append(os.path.join(pkg, "oauth_config.json"))
+    cands.append(os.path.expanduser("~/.colab-cli-oauth-config.json"))
+    for c in cands:
         if os.path.isfile(c):
             with open(c, encoding="utf-8") as f:
                 return json.load(f)
-    raise FileNotFoundError("oauth_config.json not found")
+    raise FileNotFoundError("oauth_config.json not found (colab_cli не установлен?)")
 
 
 class Cb(BaseHTTPRequestHandler):
@@ -63,9 +104,9 @@ class Cb(BaseHTTPRequestHandler):
         Cb.state = (q.get("state") or [None])[0]
         ok = bool(Cb.code and not Cb.error)
         body = (
-            "<html><head><meta charset=utf-8><title>RVC Colab</title></head>"
-            "<body style='font-family:Segoe UI,sans-serif;background:#14161a;color:#e8eaed;padding:40px'>"
-            + ("<h2 style='color:#7ee787'>Готово ✅</h2><p>Google-аккаунт подключён к RVC. Вкладку можно закрыть.</p>"
+            "<html><head><meta charset=utf-8><title>VirtualLive — вход в Google</title></head>"
+            "<body style='font-family:Segoe UI,Helvetica,Arial,sans-serif;background:#14161a;color:#e8eaed;padding:40px'>"
+            + ("<h2 style='color:#7ee787'>Готово ✅</h2><p>Google-аккаунт подключён к VirtualLive. Вкладку можно закрыть.</p>"
                if ok else "<h2 style='color:#ff7b72'>Ошибка входа</h2><p>%s</p>" % (Cb.error or "нет кода"))
             + "</body></html>"
         ).encode("utf-8")
@@ -78,17 +119,21 @@ class Cb(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="VirtualLive: вход в Google-аккаунт для Colab (loopback OAuth)")
     ap.add_argument("--account", type=int, required=True)
     ap.add_argument("--port", type=int, default=18765)
     ap.add_argument("--email", default="")
     ap.add_argument("--wait", type=int, default=600)
     args = ap.parse_args()
 
-    rc = _root()
-    if rc not in sys.path:
-        sys.path.insert(0, rc)
-    import wincolab as wc
+    voice_dir = _root()
+    if voice_dir not in sys.path:
+        sys.path.insert(0, voice_dir)
+    try:
+        import colab_runtime as wc  # noqa: PLC0415
+    except Exception as e:  # noqa: BLE001
+        print("LOGIN_ERROR: colab_runtime import failed: %r" % (e,), flush=True)
+        return 5
 
     a = wc.ensure_account_dir(args.account)
     os.environ.update(wc.account_env(args.account))

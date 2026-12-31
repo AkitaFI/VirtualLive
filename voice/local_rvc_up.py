@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Start the RVC streaming server LOCALLY on this PC (port 8767).
+"""Start the RVC streaming server LOCALLY on this PC (port 8767) — cross-platform.
 
 Used as a fallback when Google Colab T4 capacity is unavailable, or as the
-fast path: the same voice model (titan_medium, 216 epochs, 48 kHz) runs on the
-local NVIDIA GPU and streams through HTTP to client_rvc.py.
+fast path: the same voice model (RVC v2, 48 kHz) runs on the local GPU (or CPU)
+and streams through HTTP to client_rvc.py / the Rust client.
 
-Voices live in `rvc-cloud/voices/<id>/` (migrated from cloud-pack/voice on
-first run); shared base models in `cloud-pack/voice/`.
+Voices live in ``voice/voices/<id>/`` (env ``VL_VOICES_DIR`` / ``RVC_VOICES_DIR``;
+migrated from cloud-pack/voice on first run); shared base models live in
+``cloud-pack/voice/`` (env ``VL_MODELS_DIR`` / ``RVC_MODELS_DIR``).
 
 Environment:
-  RVC_VOICE       voice id to load (default: "default" = registry default)
+  RVC_VOICE       voice id to load (default: registry default / RVC_BOOT_VOICE)
   RVC_LOCAL_PORT  server port (default 8767)
   RVC_PITCH       semitones (default 12)
   RVC_INDEX_RATE  feature-index blend (default 1.0)
+  RVC_SKIP_SERVER=1  only validate models/voices, do not start the server (tests)
 
 Prints READY: http://127.0.0.1:<port> on success.
 """
@@ -29,18 +31,16 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WS = os.path.dirname(HERE)
-VOICES = os.path.join(HERE, "voices")
-VOICE = os.path.join(WS, "cloud-pack", "voice")
+VOICES = os.environ.get("VL_VOICES_DIR") or os.environ.get("RVC_VOICES_DIR") or os.path.join(HERE, "voices")
+VOICE = os.environ.get("VL_MODELS_DIR") or os.environ.get("RVC_MODELS_DIR") or os.path.join(WS, "cloud-pack", "voice")
 SERVER = os.path.join(HERE, "server_streaming.py")
 LOGS = os.path.join(HERE, "logs")
 os.makedirs(LOGS, exist_ok=True)
 LOG = os.path.join(LOGS, "local_server.log")
 PORT = int(os.environ.get("RVC_LOCAL_PORT", "8767"))
-# Mimicore calibration for this voice: user's voice ~110-120 Hz, trained voice
-# median 248.8 Hz -> +12 semitones; best timbre match with the full index.
+# Default calibration for RVC v2 voices: +12 semitones, full feature index.
 DEFAULT_PITCH = float(os.environ.get("RVC_PITCH", "12"))
 DEFAULT_INDEX_RATE = float(os.environ.get("RVC_INDEX_RATE", "1.0"))
-WANT_VOICE = (os.environ.get("RVC_VOICE") or os.environ.get("RVC_BOOT_VOICE") or "default").strip() or "default"
 
 
 def _get(url: str, timeout: float = 3.0) -> dict | None:
@@ -61,6 +61,39 @@ def port_free(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) != 0
 
 
+def _registry_default() -> str:
+    try:
+        with open(os.path.join(VOICES, "voices.json"), encoding="utf-8") as f:
+            reg = json.load(f)
+        if isinstance(reg, dict):
+            return str(reg.get("default") or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _valid_voices() -> list[str]:
+    out = []
+    if os.path.isdir(VOICES):
+        for n in sorted(os.listdir(VOICES)):
+            d = os.path.join(VOICES, n)
+            if os.path.isdir(d) and os.path.isfile(os.path.join(d, "voice.onnx")) \
+                    and os.path.isfile(os.path.join(d, "index.npy")):
+                out.append(n)
+    return out
+
+
+def resolve_voice() -> str:
+    """Voice to load: RVC_VOICE -> RVC_BOOT_VOICE -> registry default -> first valid."""
+    valid = _valid_voices()
+    for cand in (os.environ.get("RVC_VOICE", ""), os.environ.get("RVC_BOOT_VOICE", ""),
+                 _registry_default()):
+        cand = (cand or "").strip()
+        if cand and cand != "default" and cand in valid:
+            return cand
+    return valid[0] if valid else ""
+
+
 def migrate_voices() -> None:
     """Seed voices/ from cloud-pack/voice if the library is empty."""
     try:
@@ -77,38 +110,57 @@ def server_alive(port: int) -> bool:
     return _get("http://127.0.0.1:%d/health" % port) is not None
 
 
-def ensure_voice(port: int) -> None:
+def ensure_voice(port: int, want: str) -> None:
     """If a healthy server runs a different voice than requested, switch it."""
-    if WANT_VOICE in ("", "default"):
+    if not want:
         return
     info = _get("http://127.0.0.1:%d/health" % port)
     if not info or not info.get("ready"):
         return
     cur = info.get("voice")
-    if cur == WANT_VOICE:
+    if cur == want:
         print("local server already on voice=%s" % cur, flush=True)
         return
     try:
         req = urllib.request.Request(
-            "http://127.0.0.1:%d/voice?id=%s" % (port, urllib.parse.quote(WANT_VOICE)),
+            "http://127.0.0.1:%d/voice?id=%s" % (port, urllib.parse.quote(want)),
             data=b"", method="POST", headers={"Content-Length": "0"})
         with urllib.request.urlopen(req, timeout=180) as r:
             res = json.loads(r.read().decode("utf-8", "replace"))
         if res.get("ok"):
             print("switched local server voice -> %s" % res.get("voice"), flush=True)
     except Exception as exc:  # noqa: BLE001
-        print("WARN: could not switch local server to %s: %r" % (WANT_VOICE, exc), flush=True)
+        print("WARN: could not switch local server to %s: %r" % (want, exc), flush=True)
+
+
+def _missing_base_models() -> list[str]:
+    out = []
+    for f in ("contentvec.onnx", "rmvpe.onnx", "mel_basis.npy"):
+        p = os.path.join(VOICE, f)
+        if not (os.path.isfile(p) and os.path.getsize(p) > 1000):
+            out.append(f)
+    return out
 
 
 def main() -> int:
     migrate_voices()
-    if not os.path.isdir(VOICES) or not any(
-            os.path.isfile(os.path.join(VOICES, d, "voice.onnx")) for d in os.listdir(VOICES) if os.path.isdir(os.path.join(VOICES, d))):
-        print("ERROR: no voices in %s (run voices.py or check cloud-pack/voice)" % VOICES, flush=True)
+    valid = _valid_voices()
+    if not valid:
+        print("ERROR: нет голосов в %s — установите голос во вкладке «Установка»" % VOICES, flush=True)
         return 1
+    missing = _missing_base_models()
+    if missing:
+        print("ERROR: не установлены базовые модели RVC (%s) в %s — скачайте их во вкладке «Установка»"
+              % (", ".join(missing), VOICE), flush=True)
+        return 1
+    want = resolve_voice()
+    if not want:
+        print("ERROR: не удалось выбрать голос (RVC_VOICE/реестр пусты)", flush=True)
+        return 1
+    print("local voice: %s (voices: %s)" % (want, ", ".join(valid)), flush=True)
 
     if healthy(PORT):
-        ensure_voice(PORT)
+        ensure_voice(PORT, want)
         print("READY: http://127.0.0.1:%d" % PORT)
         return 0
     if not port_free(PORT):
@@ -117,15 +169,19 @@ def main() -> int:
             t0 = time.time()
             while time.time() - t0 < 180:
                 if healthy(PORT):
-                    ensure_voice(PORT)
+                    ensure_voice(PORT, want)
                     print("READY: http://127.0.0.1:%d" % PORT)
                     return 0
                 time.sleep(1.5)
         print("ERROR: port %d is busy" % PORT)
         return 1
+    if os.environ.get("RVC_SKIP_SERVER") == "1":
+        print("SKIP: RVC_SKIP_SERVER=1 (models + voice ok)", flush=True)
+        return 0
 
     env = dict(os.environ)
-    # onnxruntime-gpu on Windows needs the CUDA/cuDNN DLLs bundled with torch
+    # onnxruntime-gpu needs the CUDA/cuDNN DLLs bundled with torch on Windows;
+    # on POSIX LD_LIBRARY_PATH plays the same role (harmless if torch is absent).
     torch_lib = None
     try:
         import torch  # noqa: F401
@@ -133,27 +189,38 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         pass
     if torch_lib and os.path.isdir(torch_lib):
-        env["PATH"] = torch_lib + os.pathsep + env.get("PATH", "")
+        if os.name == "nt":
+            env["PATH"] = torch_lib + os.pathsep + env.get("PATH", "")
+        else:
+            env["LD_LIBRARY_PATH"] = torch_lib + os.pathsep + env.get("LD_LIBRARY_PATH", "")
 
     out = open(LOG, "w", encoding="utf-8", errors="replace")
-    creation = 0
+    kw: dict = {}
     if os.name == "nt":
-        creation = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-    proc = subprocess.Popen(
-        [sys.executable, "-u", SERVER, "--port", str(PORT),
-         "--voices-dir", VOICES, "--models-dir", VOICE, "--voice", WANT_VOICE,
-         "--block", "0.5", "--context", "0.32", "--fade", "0.03",
-         "--pitch", str(DEFAULT_PITCH), "--index-rate", str(DEFAULT_INDEX_RATE),
-         "--index-device", "auto"],
-        cwd=HERE, stdout=out, stderr=subprocess.STDOUT, env=env,
-        creationflags=creation)
-    print("local server pid %d, loading voice %r..." % (proc.pid, WANT_VOICE), flush=True)
+        # detached, no console window, own process group
+        kw["creationflags"] = (subprocess.DETACHED_PROCESS
+                               | subprocess.CREATE_NEW_PROCESS_GROUP
+                               | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    else:
+        kw["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-u", SERVER, "--port", str(PORT),
+             "--voices-dir", VOICES, "--models-dir", VOICE, "--voice", want,
+             "--block", "0.5", "--context", "0.32", "--fade", "0.03",
+             "--pitch", str(DEFAULT_PITCH), "--index-rate", str(DEFAULT_INDEX_RATE),
+             "--index-device", "auto"],
+            cwd=HERE, stdout=out, stderr=subprocess.STDOUT, env=env, **kw)
+    except Exception as exc:  # noqa: BLE001
+        print("ERROR: could not launch local server: %r" % (exc,), flush=True)
+        return 1
+    print("local server pid %d, loading voice %r..." % (proc.pid, want), flush=True)
 
     t0 = time.time()
     while time.time() - t0 < 240:
         info = _get("http://127.0.0.1:%d/health" % PORT)
         if info and info.get("ready"):
-            ensure_voice(PORT)
+            ensure_voice(PORT, want)
             print("READY: http://127.0.0.1:%d (voice=%s)" % (PORT, info.get("voice")), flush=True)
             return 0
         if proc.poll() is not None:

@@ -1,23 +1,49 @@
-# AI Face Swap — зависимости (Python 3.11, Windows)
-# Установка:  .venv\Scripts\python.exe -m pip install -r requirements.txt
+# VirtualLive · Замена лиц — зависимости (Python 3.11, Windows / macOS / Linux)
 #
-# ВАЖНО: onnxruntime (CPU) НЕ должен стоять рядом с onnxruntime-directml —
-# CPU-пакет перекрывает провайдеры. insightface тянет onnxruntime как зависимость,
-# поэтому после установки выполните:
-#   .venv\Scripts\python.exe -m pip uninstall -y onnxruntime
-#   .venv\Scripts\python.exe -m pip install --force-reinstall --no-deps onnxruntime-directml==1.24.4
+# Установка (из папки faceswap):
+#   python -m pip install -r requirements.txt
+#
+# Версии синхронизированы с packaging/requirements/*.txt (встроенный runtime
+# VirtualLive). ONNX Runtime зависит от ОС:
+#   * Windows: onnxruntime-directml==1.24.4 (DirectML -> CUDA -> CPU).
+#     CPU-пакет onnxruntime НЕ должен стоять рядом с onnxruntime-directml — он
+#     перекрывает провайдеры. insightface тянет onnxruntime как зависимость,
+#     поэтому после установки:
+#       pip uninstall -y onnxruntime
+#       pip install --force-reinstall --no-deps onnxruntime-directml==1.24.4
+#   * macOS: onnxruntime==1.23.2 (CoreML -> CPU; последняя версия с cp311
+#     колёсами и для arm64, и для x86_64).
+#   * Linux: onnxruntime==1.23.2 (CUDA -> CPU, если установлен onnxruntime-gpu
+#     с CUDA; иначе CPU). Для CUDA на Linux:
+#       pip install --force-reinstall --no-deps onnxruntime-gpu==1.32.0
+#     (onnxruntime и onnxruntime-gpu не ставятся одновременно).
+#
+# OpenCV: headless-сборка (без GUI-зависимостей); на macOS версия 4.14.0.94 —
+# последняя с колёсами под macos-14 arm64 и x86_64; на Windows/Linux — 5.1.0.95.
+# insightface тянет opencv-python; если оба пакета конфликтуют, оставьте
+# opencv-python-headless: pip uninstall -y opencv-python
+#
+# Виртуальная веб-камера: pyvirtualcam (OBS Virtual Camera на Windows/macOS,
+# v4l2loopback/OBS на Linux) + cv2-enumerate-cameras (имена камер:
+# DirectShow/AVFoundation/V4L2).
 
+# --- ядро ---
 insightface==2.2
 numpy==2.4.6
-onnxruntime-directml==1.24.4
-opencv-python-headless==5.1.0.95
+onnx==1.24.0
+scipy==1.17.1
 Pillow==13.0.0
 imageio-ffmpeg==0.8.2
 customtkinter==6.0.0
-scipy==1.17.1
-# Веб-камера: виртуальная камера OBS (pyvirtualcam) + имена DirectShow-устройств.
-# pyvirtualcam ставится из локального wheel (_dlc_probe\wheels) или PyPI:
-#   pip install pyvirtualcam==0.15.0
-#   pip install cv2-enumerate-cameras
+
+# --- ONNX Runtime и OpenCV по ОС ---
+onnxruntime-directml==1.24.4 ; sys_platform == "win32" and platform_machine == "AMD64"
+onnxruntime==1.23.2 ; sys_platform == "darwin" or sys_platform == "linux"
+opencv-python-headless==5.1.0.95 ; sys_platform == "win32" or sys_platform == "linux"
+opencv-python-headless==4.14.0.94 ; sys_platform == "darwin"
+# cv2-enumerate-cameras на macOS использует AVFoundation через pyobjc.
+pyobjc-framework-AVFoundation==13.1 ; sys_platform == "darwin"
+
+# --- веб-камера: виртуальная камера и имена устройств ---
 pyvirtualcam==0.15.0
 cv2-enumerate-cameras==1.4.0

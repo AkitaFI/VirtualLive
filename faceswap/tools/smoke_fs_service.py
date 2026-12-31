@@ -47,7 +47,9 @@ import zipfile
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS_DIR = os.path.join(BASE_DIR, "tools")
 SAMPLES_DIR = os.path.join(BASE_DIR, "samples")
-MODELS_DIR = os.path.join(BASE_DIR, "models")
+MODELS_DIR = ((os.environ.get("VL_FS_MODELS") or "").strip()
+              or (os.environ.get("FS_MODELS") or "").strip()
+              or os.path.join(BASE_DIR, "models"))
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 
 if BASE_DIR not in sys.path:
@@ -346,7 +348,12 @@ class FaceProbe:
             providers = ["CPUExecutionProvider"]
             try:
                 import onnxruntime as ort
-                if "DmlExecutionProvider" in ort.get_available_providers():
+                avail = list(ort.get_available_providers())
+                if "CoreMLExecutionProvider" in avail:
+                    providers = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+                elif "CUDAExecutionProvider" in avail:
+                    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                elif "DmlExecutionProvider" in avail:
                     providers = [("DmlExecutionProvider", {}), "CPUExecutionProvider"]
             except Exception:
                 pass

@@ -4,8 +4,8 @@
   VoiceStudio   - "Создать голос": collect recordings (mic / files / folder),
                   choose quality/epochs, start training on the Colab T4, watch
                   progress and install the result.
-  AddVoiceDialog - import an existing voice: from the Mimicore app folder,
-                  from a .mimivoice/.zip file, or from a folder.
+  AddVoiceDialog - import an existing voice: from a .mimivoice/.zip file, a
+                  folder, or (Windows, optional) an installed Mimicore app.
 
 The heavy lifting lives in voices.py and train_manager.py; these are only UI.
 """
@@ -14,20 +14,24 @@ from __future__ import annotations
 import os
 import queue
 import shutil
+import sys
 import tempfile
 import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import device_util
 import train_manager as tm
 import voices
-import wincolab as wc
+import colab_runtime as wc
 
 BG = "#14161a"
 FG = "#e8eaed"
 DIM = "#9aa0a6"
 ACCENT = "#2d7ff9"
+FONT = "Segoe UI" if os.name == "nt" else ("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans")
+MONO = "Consolas" if os.name == "nt" else ("Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono")
 
 QUALITY_LABELS = [tm.QUALITY[k]["label"] + " — " + tm.QUALITY[k]["note"] for k in tm.QUALITY_ORDER]
 
@@ -46,42 +50,9 @@ def _style_dialog(win: tk.Toplevel, title: str, geometry: str):
 def _resolve_mic(spec: str):
     """Resolve 'Name@MME' / index / name -> (device_index or None, name)."""
     try:
-        import sounddevice as sd
+        return device_util.resolve(spec, "input")
     except Exception:
         return None, None
-    try:
-        apis = sd.query_hostapis()
-        devs = sd.query_devices()
-    except Exception:
-        return None, None
-    if spec.isdigit():
-        try:
-            return int(spec), devs[int(spec)]["name"]
-        except Exception:
-            return None, None
-    api_want = None
-    name = spec
-    if "@" in spec:
-        name, api_want = spec.rsplit("@", 1)
-        name = name.strip()
-        api_want = api_want.strip().upper()
-    key = name.strip().lower().replace(" ", "")
-    cands = []
-    for i, d in enumerate(devs):
-        if d["max_input_channels"] <= 0:
-            continue
-        api = apis[d["hostapi"]]["name"].upper()
-        dn = d["name"].lower().replace(" ", "")
-        if key in dn or dn[:24] in key:
-            cands.append((i, api, d["name"]))
-    if not cands:
-        return None, None
-    if api_want:
-        exact = [c for c in cands if api_want == c[1][:len(api_want)]]
-        if exact:
-            cands = exact
-    cands.sort(key=lambda c: 0 if "MME" in c[1] else 1)
-    return cands[0][0], cands[0][2]
 
 
 # --------------------------------------------------------------------------- #
@@ -122,21 +93,22 @@ class AddVoiceDialog(tk.Toplevel):
 
     def _build(self):
         tk.Label(self, text="Добавить готовый голос", bg=BG, fg="#fff",
-                 font=("Segoe UI", 14, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
+                 font=(FONT, 14, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
         tk.Label(self, text="RVC-голос = папка/архив с voice.onnx, index.npy, rvc.json "
                             "(голоса из Mimicore или любого RVC v2 48k).",
-                 bg=BG, fg=DIM, font=("Segoe UI", 9)).pack(anchor="w", padx=16)
+                 bg=BG, fg=DIM, font=(FONT, 9)).pack(anchor="w", padx=16)
 
         box = ttk.Frame(self)
         box.pack(fill="both", expand=True, padx=16, pady=10)
-        tk.Label(box, text="Найдены в Mimicore на этом ПК:", bg=BG, fg=FG,
-                 font=("Segoe UI", 10)).pack(anchor="w")
+        tk.Label(box, text="Найдены в Mimicore на этом ПК:" if voices.mimicore_voices_root()
+                 else "Голоса из приложения Mimicore (если установлено на этом ПК):",
+                 bg=BG, fg=FG, font=(FONT, 10)).pack(anchor="w")
         self.listbox = tk.Listbox(box, bg="#0c0d10", fg=FG, selectbackground=ACCENT,
-                                  height=8, font=("Consolas", 10), relief="flat",
+                                  height=8, font=(MONO, 10), relief="flat",
                                   highlightthickness=0)
         self.listbox.pack(fill="both", expand=True, pady=(4, 6))
         self.scan_label = tk.Label(box, text="сканирую…", bg=BG, fg=DIM,
-                                   font=("Segoe UI", 9))
+                                   font=(FONT, 9))
         self.scan_label.pack(anchor="w")
 
         row = ttk.Frame(self)
@@ -214,7 +186,7 @@ class AddVoiceDialog(tk.Toplevel):
     def _import_file(self):
         path = filedialog.askopenfilename(
             parent=self, title="Выбери файл голоса",
-            filetypes=[("Голос Mimicore / архив", "*.mimivoice *.zip"), ("Все файлы", "*.*")])
+            filetypes=[("Голос RVC / архив", "*.mimivoice *.zip"), ("Все файлы", "*.*")])
         if path:
             self._do_import(path)
 
@@ -264,10 +236,10 @@ class VoiceStudio(tk.Toplevel):
     # ---------- layout ----------
     def _build(self):
         tk.Label(self, text="Создать новый голос (RVC v2, 48 кГц, база TITAN Medium)",
-                 bg=BG, fg="#fff", font=("Segoe UI", 14, "bold")).pack(anchor="w", padx=16, pady=(12, 0))
+                 bg=BG, fg="#fff", font=(FONT, 14, "bold")).pack(anchor="w", padx=16, pady=(12, 0))
         tk.Label(self, text="Нужно 3–15 минут чистой речи одного человека: читай текст или говори свободно, "
                             "без музыки, эха и других голосов. Записи с микрофона или файлы (.wav/.mp3/.flac/.ogg/.m4a).",
-                 bg=BG, fg=DIM, font=("Segoe UI", 9), wraplength=820, justify="left").pack(anchor="w", padx=16, pady=(2, 6))
+                 bg=BG, fg=DIM, font=(FONT, 9), wraplength=820, justify="left").pack(anchor="w", padx=16, pady=(2, 6))
 
         # --- name row
         top = ttk.Frame(self)
@@ -282,7 +254,7 @@ class VoiceStudio(tk.Toplevel):
         rec = ttk.LabelFrame(self, text="  Записи  ")
         rec.pack(fill="both", expand=True, padx=16, pady=6)
         self.files_box = tk.Listbox(rec, bg="#0c0d10", fg=FG, selectbackground=ACCENT,
-                                    height=7, font=("Consolas", 9), relief="flat", highlightthickness=0)
+                                    height=7, font=(MONO, 9), relief="flat", highlightthickness=0)
         self.files_box.pack(fill="both", expand=True, padx=8, pady=(6, 4))
         btns = ttk.Frame(rec)
         btns.pack(fill="x", padx=8, pady=(0, 8))
@@ -292,7 +264,7 @@ class VoiceStudio(tk.Toplevel):
         ttk.Button(btns, text="📂 Добавить папку…", command=self._add_folder).pack(side="left")
         ttk.Button(btns, text="🗑 Убрать выбранное", command=self._remove_selected).pack(side="left", padx=6)
         self.stats_label = tk.Label(rec, text="Пока нет записей.", bg=BG, fg=DIM,
-                                    font=("Segoe UI", 9), anchor="w", justify="left")
+                                    font=(FONT, 9), anchor="w", justify="left")
         self.stats_label.pack(fill="x", padx=8, pady=(0, 8))
 
         # --- options
@@ -311,7 +283,7 @@ class VoiceStudio(tk.Toplevel):
         self.epochs_spin = ttk.Spinbox(row, from_=10, to=600, increment=10, width=8,
                                        textvariable=self.epochs_var)
         self.epochs_spin.grid(row=1, column=1, sticky="w", padx=6, pady=(6, 0))
-        ttk.Label(row, text="База: TITAN Medium (как в Mimicore), обучение на Colab T4. "
+        ttk.Label(row, text="База: TITAN Medium, обучение на Colab T4. "
                             "Время: 60 эпох ≈ 10–25 мин, 150 ≈ 30–60 мин, 250 ≈ 1–2 ч (зависит от длины записей).",
                   style="Status.TLabel").grid(row=2, column=1, sticky="w", padx=6, pady=(4, 0))
         self._on_quality()
@@ -324,13 +296,13 @@ class VoiceStudio(tk.Toplevel):
         self.btn_cancel = ttk.Button(act, text="■  Отменить обучение", command=self._cancel, state="disabled")
         self.btn_cancel.pack(side="left", padx=8)
         ttk.Button(act, text="Закрыть", command=self._on_close).pack(side="right")
-        self.state_label = tk.Label(act, text="", bg=BG, fg=FG, font=("Segoe UI", 9))
+        self.state_label = tk.Label(act, text="", bg=BG, fg=FG, font=(FONT, 9))
         self.state_label.pack(side="left", padx=10)
         self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
         self.progress.pack(fill="x", padx=16, pady=(4, 6))
 
         self.log = tk.Text(self, bg="#0c0d10", fg="#d7dae0", insertbackground="#fff",
-                           font=("Consolas", 9), relief="flat", height=10, wrap="word")
+                           font=(MONO, 9), relief="flat", height=10, wrap="word")
         self.log.pack(fill="both", expand=True, padx=16, pady=(0, 12))
 
     def _say(self, msg: str):
@@ -536,9 +508,10 @@ class VoiceStudio(tk.Toplevel):
                     tm.add_audio_file(jid, f["path"])
                 url, acc = tm.server_for_training()
                 if not url:
-                    # no live T4 yet: bring one up via the native Colab helper
+                    # no live T4 yet: bring one up via the Colab runtime helper
                     self._post(lambda: self._say("Colab T4 ещё не поднят — поднимаю (1–3 мин)…"))
-                    res = wc.bringup(0, "", log=lambda m: self._post(lambda m=m: self._say("[colab] " + m)))
+                    voice_hint = voices.default_voice()
+                    res = wc.bringup(0, voice_hint, log=lambda m: self._post(lambda m=m: self._say("[colab] " + m)))
                     if not res.get("ok"):
                         self._post(lambda res=res: self._fail(
                             "Не удалось поднять Colab T4: %s. Попробуй «▶ Запустить голос» в главном окне." % res.get("error")))

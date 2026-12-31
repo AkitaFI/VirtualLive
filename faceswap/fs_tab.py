@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
-"""AI Face Swap — настольное приложение (CustomTkinter 6.0).
+"""VirtualLive · Замена лиц — встраиваемая вкладка (CustomTkinter 6.0).
+
+``FaceSwapTab(master)`` — обычный ``ctk.CTkFrame``: его встраивает оболочка
+VirtualLive (``vl/shell.py``) и вызывает ``shutdown()`` при закрытии окна.
+Вкладка не вызывает title/geometry/iconbitmap/protocol/withdraw на себе; для
+отдельного запуска есть ``faceswap_main.py`` / ``python fs_tab.py``.
 
 Интерфейс на русском языке. Обработка запускается только по нажатию кнопок;
-камера при открытии окна не запускается.
+камера при открытии вкладки не запускается.
 """
 from __future__ import annotations
 
@@ -32,7 +37,8 @@ except Exception:  # pragma: no cover - shared backend is optional
 from dlc_look import LookOptions, to_look_options  # noqa: E402
 from webcam_live import (  # noqa: E402
     run_webcam as run_webcam_live, list_cameras_detailed,
-    physical_cameras, virtual_camera_available,
+    physical_cameras, virtual_camera_available, virtual_camera_display_name,
+    virtual_camera_receiver_hint,
 )
 
 # ---------------------------------------------------------------------------
@@ -54,8 +60,46 @@ ERR = "#f87171"
 FONT = "Segoe UI"
 
 
+def _pick_font() -> str:
+    """Prefer a platform-appropriate UI font (falls back to Tk default)."""
+    try:
+        if sys.platform.startswith("win"):
+            return "Segoe UI"
+        if sys.platform == "darwin":
+            return "SF Pro Text"
+        return "DejaVu Sans"
+    except Exception:
+        return FONT
+
+
+def _pick_mono_font() -> str:
+    if sys.platform.startswith("win"):
+        return "Consolas"
+    if sys.platform == "darwin":
+        return "Menlo"
+    return "DejaVu Sans Mono"
+
+
+FONT = _pick_font()
+MONO_FONT = _pick_mono_font()
+
+
 def _font(size: int, weight: str = "normal") -> ctk.CTkFont:
     return ctk.CTkFont(family=FONT, size=size, weight=weight)
+
+
+def _provider_badge_text() -> str:
+    """Human-readable provider list for the current OS (e.g. DirectML / CUDA / CPU)."""
+    try:
+        from engine import platform_name
+        p = platform_name()
+        if p == "windows":
+            return "DirectML / CUDA / CPU"
+        if p == "macos":
+            return "CoreML / CPU"
+        return "CUDA / CPU"
+    except Exception:
+        return "ONNX Runtime"
 
 
 def _human_time(seconds: float) -> str:
@@ -79,26 +123,19 @@ def _load_preview(path: str, max_w: int, max_h: int) -> Optional[Image.Image]:
 
 
 # ---------------------------------------------------------------------------
-# Приложение
+# Вкладка «Замена лиц» (встраивается в окно VirtualLive)
 # ---------------------------------------------------------------------------
-class FaceSwapApp(ctk.CTk):
-    def __init__(self, start_hidden: bool = False) -> None:
-        ctk.set_appearance_mode("dark")
-        ctk.set_default_color_theme("dark-blue")
-        super().__init__(fg_color=BG)
+class FaceSwapTab(ctk.CTkFrame):
+    """Embeddable face-swap tab: ``FaceSwapTab(master)`` + ``shutdown()``.
 
-        self.title("AI Face Swap")
-        self.geometry("1220x820")
-        self.minsize(1080, 740)
-        self.configure(fg_color=BG)
+    The tab only builds widgets inside itself; it never calls window-level
+    methods (title/geometry/minsize/iconbitmap/protocol/withdraw) on ``self``.
+    The standalone entry point is ``faceswap_main.py`` (or ``python fs_tab.py``).
+    """
 
-        # Иконка (если файлы рядом)
-        try:
-            ico = os.path.join(BASE_DIR, "faceswap.ico")
-            if os.path.isfile(ico):
-                self.iconbitmap(ico)
-        except Exception:
-            pass
+    def __init__(self, master=None, **kwargs) -> None:
+        kwargs.setdefault("fg_color", BG)
+        super().__init__(master, **kwargs)
 
         # --- состояние ---
         self.engine: Optional[FaceSwapEngine] = None
@@ -121,7 +158,7 @@ class FaceSwapApp(ctk.CTk):
         self._webcam_image: Optional[ctk.CTkImage] = None
         self._webcam_active = False
         self._cameras: List[int] = []
-        self._status_var = ctk.StringVar(value="Готово к работе")
+        self._status_var = ctk.StringVar(master=self, value="Готово к работе")
         self._events: "queue.Queue" = queue.Queue()
         self._tabs = ["Фото", "Видео", "Веб-камера"]
         self._tab_frames = {}
@@ -133,9 +170,16 @@ class FaceSwapApp(ctk.CTk):
         self._colab: Optional[object] = None
         self._where = "colab"
         self._cameras_detail: List[dict] = []
+        self._shutdown_done = False
+        self._poll_after_id = None
+        self._webcam_after_id = None
+
+        # Встраиваемая вкладка растягивается по родителю (grid).
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
         self._build_ui()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.report_callback_exception = self._on_tk_exception
 
         # Главный поток забирает события из очереди (потоки НЕ трогают Tk напрямую)
@@ -144,15 +188,8 @@ class FaceSwapApp(ctk.CTk):
         self._refresh_where_hint()
         self._probe_colab_async()
 
-        if start_hidden:
-            self.withdraw()
-
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
-        self.grid_columnconfigure(0, weight=0)
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(1, weight=1)
-
         self._build_header()
 
         body = ctk.CTkFrame(self, fg_color="transparent")
@@ -182,16 +219,16 @@ class FaceSwapApp(ctk.CTk):
                 pass
 
         ctk.CTkLabel(
-            header, text="AI Face Swap", font=_font(26, "bold"), text_color=TEXT
+            header, text="VirtualLive · Замена лиц", font=_font(26, "bold"), text_color=TEXT
         ).grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(
             header,
-            text="Замена лиц на фото и видео — локально, без интернета",
+            text="Замена лиц на фото и видео — локально или на общем Colab T4",
             font=_font(12), text_color=MUTED,
         ).grid(row=1, column=1, sticky="w")
 
         self.provider_badge = ctk.CTkLabel(
-            header, text="DirectML / CUDA / CPU", font=_font(11), text_color=MUTED,
+            header, text=_provider_badge_text(), font=_font(11), text_color=MUTED,
             fg_color=CARD, corner_radius=10, padx=10, pady=4,
         )
         self.provider_badge.grid(row=0, column=2, rowspan=2, sticky="e")
@@ -501,7 +538,7 @@ class FaceSwapApp(ctk.CTk):
         self.btn_open_folder.grid(row=0, column=2, padx=(8, 0))
 
         self.log_box = ctk.CTkTextbox(
-            card, height=96, font=ctk.CTkFont(family="Consolas", size=11),
+            card, height=96, font=ctk.CTkFont(family=MONO_FONT, size=11),
             fg_color="#12151d", text_color="#b9c2d6", corner_radius=10,
             border_width=1, border_color=BORDER, wrap="word",
         )
@@ -573,7 +610,7 @@ class FaceSwapApp(ctk.CTk):
         self.btn_swap_video.grid(row=0, column=1, sticky="ew", padx=(8, 0))
 
         ctk.CTkLabel(
-            f, text="Звук сохраняется (ffmpeg). Colab T4: ~10 fps на видео; локально T600: ~0.7–1 fps. "
+            f, text="Звук сохраняется (ffmpeg). Colab T4: ~10 fps на видео; локально ~0.7–1 fps на 4 ГБ GPU. "
                     "Кнопка «Отменить» останавливает обработку.",
             font=_font(10), text_color=MUTED, wraplength=680, justify="left",
         ).grid(row=3, column=0, sticky="w", pady=(6, 0))
@@ -586,7 +623,7 @@ class FaceSwapApp(ctk.CTk):
 
         note = ctk.CTkLabel(
             f, text="Экспериментально: замена лица в реальном времени. "
-                    "На T600 4 ГБ лицо обновляется примерно 2–4 раза в секунду "
+                    "На 4 ГБ GPU лицо обновляется примерно 2–4 раза в секунду "
                     "(асинхронный свап), превью идёт быстрее. Камера может отсутствовать — "
                     "тогда появится сообщение.",
             font=_font(11), text_color=WARN, wraplength=680, justify="left", anchor="w",
@@ -607,7 +644,7 @@ class FaceSwapApp(ctk.CTk):
             row=0, column=0, padx=(0, 6)
         )
         self.webcam_output_seg = ctk.CTkSegmentedButton(
-            out_row, values=["Превью в окне", "OBS Virtual Camera"],
+            out_row, values=["Превью в окне", "Виртуальная камера"],
             font=_font(12), height=34, corner_radius=8,
             selected_color=ACCENT, selected_hover_color=ACCENT_HOVER,
             unselected_color=CARD_2, unselected_hover_color=BORDER,
@@ -617,10 +654,7 @@ class FaceSwapApp(ctk.CTk):
         self.webcam_output_seg.grid(row=0, column=1, sticky="ew")
 
         self.webcam_hint = ctk.CTkLabel(
-            f, text="Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
-                    "выберите «OBS Virtual Camera», а в приложении-получателе укажите камеру "
-                    "«OBS Virtual Camera». Нужен установленный OBS Studio (драйвер виртуальной камеры). "
-                    "На T600 лицо обновляется ~2–4 раза/с, превью идёт плавно (трекинг LK + асинхронный свап).",
+            f, text=virtual_camera_receiver_hint(),
             font=_font(10), text_color=MUTED, wraplength=680, justify="left", anchor="w",
         )
         self.webcam_hint.grid(row=3, column=0, sticky="ew", pady=(0, 8))
@@ -658,7 +692,8 @@ class FaceSwapApp(ctk.CTk):
         footer.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             footer,
-            text="InsightFace 2.2 · inswapper_128 · ONNX Runtime DirectML/CUDA · "
+            text="InsightFace 2.2 · inswapper_128 · ONNX Runtime "
+                 + _provider_badge_text() + " · "
                  "модели: non-commercial research use only",
             font=_font(10), text_color=MUTED,
         ).grid(row=0, column=0, sticky="w")
@@ -697,6 +732,8 @@ class FaceSwapApp(ctk.CTk):
         self._events.put((fn, args, kwargs))
 
     def _poll_events(self) -> None:
+        if getattr(self, "_shutdown_done", False):
+            return
         try:
             while True:
                 fn, args, kwargs = self._events.get_nowait()
@@ -713,10 +750,12 @@ class FaceSwapApp(ctk.CTk):
             pass
         except Exception:
             pass
+        if getattr(self, "_shutdown_done", False):
+            return
         try:
-            self.after(25, self._poll_events)
+            self._poll_after_id = self.after(25, self._poll_events)
         except Exception:
-            pass
+            self._poll_after_id = None
 
     def _log_exception(self, where: str) -> None:
         text = traceback.format_exc()
@@ -761,7 +800,7 @@ class FaceSwapApp(ctk.CTk):
         """Return the shared-T4 backend (one T4 for voice + face swap).
 
         Falls back to the legacy separate-session backend only if
-        ``shared_backend`` is unavailable (e.g. rvc-cloud removed).
+        ``shared_backend`` is unavailable (e.g. voice module removed).
         """
         if self._colab is None:
             if SharedColabBackend is not None:
@@ -791,6 +830,10 @@ class FaceSwapApp(ctk.CTk):
         threading.Thread(target=worker, name="faceswap-colab-probe", daemon=True).start()
 
     def _on_colab_status(self, st: dict) -> None:
+        # A late probe result must not overwrite the badge/hint while the user
+        # has switched "Где считать" to local mode.
+        if not self._use_colab():
+            return
         if st.get("backend") == "shared":
             if st.get("available"):
                 self.provider_badge.configure(
@@ -949,7 +992,7 @@ class FaceSwapApp(ctk.CTk):
     def _on_where_changed(self, value: str) -> None:
         self._where = "colab" if value.startswith("Colab") else "local"
         self._log(f"Где считать: {value}")
-        # GFPGAN is cheap on T4 but slow on a T600 4 GB -> auto-pick a sane default.
+        # GFPGAN is cheap on T4 but slow on a small local GPU -> auto-pick a sane default.
         try:
             if self._where == "colab":
                 self.enh_switch.select()
@@ -974,7 +1017,7 @@ class FaceSwapApp(ctk.CTk):
             self.provider_badge.configure(text="Colab T4")
         else:
             self.where_hint.configure(
-                text="Локально: DirectML/CUDA на этом ПК. T600 4 ГБ — медленнее; "
+                text=f"Локально: {_provider_badge_text()} на этом ПК. На небольшом GPU — медленнее; "
                      "GFPGAN локально включайте только для фото."
             )
             try:
@@ -1265,8 +1308,8 @@ class FaceSwapApp(ctk.CTk):
         """Start photo swap in a background thread (safe to call from tests).
 
         Uses Colab T4 when «Где считать: Colab T4» is selected; otherwise the
-        local DirectML/CUDA engine. Colab errors are reported in the status bar
-        with a hint to switch to local mode.
+        local engine (DirectML/CoreML/CUDA/CPU depending on the OS). Colab errors
+        are reported in the status bar with a hint to switch to local mode.
         """
         if not self._check_ready():
             return
@@ -1486,7 +1529,7 @@ class FaceSwapApp(ctk.CTk):
                 self.camera_menu.configure(values=values)
                 self.camera_menu.set(values[0])
                 self._set_status(
-                    "Физическая камера не найдена. В списке — «OBS Virtual Camera»: "
+                    "Физическая камера не найдена. В списке — виртуальная камера: "
                     "она используется как источник-заглушка (в неё можно транслировать кадры "
                     "из OBS или тестового скрипта). Для реальной камеры подключите её и нажмите "
                     "«Найти камеры».", WARN,
@@ -1509,26 +1552,24 @@ class FaceSwapApp(ctk.CTk):
             mode = self.webcam_output_seg.get()
         except Exception:
             mode = "Превью в окне"
-        if mode.startswith("OBS"):
+        vname = virtual_camera_display_name()
+        if mode.startswith("Виртуальная"):
             ok, info = virtual_camera_available()
             if ok:
                 self.webcam_hint.configure(
-                    text=f"OBS Virtual Camera готова ({info}). В OBS / Discord / игре выберите камеру "
-                         "«OBS Virtual Camera». Превью в этом окне тоже показывается.",
+                    text=f"Виртуальная камера готова ({info}). В OBS / Discord / игре выберите "
+                         f"камеру «{vname}». Превью в этом окне тоже показывается.",
                     text_color=OK,
                 )
             else:
                 self.webcam_hint.configure(
-                    text="OBS Virtual Camera пока недоступна: " + info +
+                    text="Виртуальная камера пока недоступна: " + info +
                          " Пока можно использовать «Превью в окне».",
                     text_color=WARN,
                 )
         else:
             self.webcam_hint.configure(
-                text="Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
-                     "выберите «OBS Virtual Camera», а в приложении-получателе укажите камеру "
-                     "«OBS Virtual Camera». Нужен установленный OBS Studio (драйвер виртуальной камеры). "
-                     "На T600 лицо обновляется ~2–4 раза/с, превью идёт плавно (трекинг LK + асинхронный свап).",
+                text=virtual_camera_receiver_hint(),
                 text_color=MUTED,
             )
 
@@ -1570,7 +1611,7 @@ class FaceSwapApp(ctk.CTk):
             self._set_status("Дождитесь завершения обработки фото/видео.", WARN)
             return
         camera = self._camera_index()
-        output_mode = "obs" if self.webcam_output_seg.get().startswith("OBS") else "preview"
+        output_mode = "obs" if self.webcam_output_seg.get().startswith("Виртуальная") else "preview"
         # Webcam always runs locally: Colab would add ~1 s latency per frame.
         if self._use_colab():
             self._log("Веб-камера работает только локально — Colab для камеры не используется.")
@@ -1591,7 +1632,7 @@ class FaceSwapApp(ctk.CTk):
         self._webcam_stop = threading.Event()
         self._webcam_active = True
         self._set_busy_webcam(True)
-        self._set_status(f"Запуск камеры {camera} ({'OBS Virtual Camera' if output_mode == 'obs' else 'превью'})…", TEXT)
+        self._set_status(f"Запуск камеры {camera} ({'виртуальная камера' if output_mode == 'obs' else 'превью'})…", TEXT)
         src, face_idx = self.source_path, self.source_face_index
         which = self._which()
         look = self._look()
@@ -1648,7 +1689,8 @@ class FaceSwapApp(ctk.CTk):
             pass
 
     def _poll_webcam(self) -> None:
-        if not self._webcam_active:
+        if not self._webcam_active or getattr(self, "_shutdown_done", False):
+            self._webcam_after_id = None
             return
         try:
             frame, fps = self._webcam_queue.get_nowait()
@@ -1658,16 +1700,16 @@ class FaceSwapApp(ctk.CTk):
                 light_image=rgb, dark_image=rgb, size=rgb.size
             )
             self.webcam_preview.configure(image=self._webcam_image, text="")
-            mode = "OBS Virtual Camera" if self.webcam_output_seg.get().startswith("OBS") else "превью"
+            mode = "виртуальная камера" if self.webcam_output_seg.get().startswith("Виртуальная") else "превью"
             self._status_var.set(f"Камера: {fps:.1f} fps · вывод: {mode} · лицо обновляется ~2–4 раза/с")
         except queue.Empty:
             pass
         except Exception:
             pass
         try:
-            self.after(33, self._poll_webcam)
+            self._webcam_after_id = self.after(33, self._poll_webcam)
         except Exception:
-            pass
+            self._webcam_after_id = None
 
     def stop_webcam(self) -> None:
         if self._webcam_stop is not None:
@@ -1686,10 +1728,13 @@ class FaceSwapApp(ctk.CTk):
     def _open_outputs(self) -> None:
         try:
             os.makedirs(OUTPUTS_DIR, exist_ok=True)
-            if os.name == "nt":
+            import subprocess
+            import sys as _sys
+            if _sys.platform.startswith("win"):
                 os.startfile(OUTPUTS_DIR)  # type: ignore[attr-defined]
+            elif _sys.platform == "darwin":
+                subprocess.Popen(["open", OUTPUTS_DIR])
             else:
-                import subprocess
                 subprocess.Popen(["xdg-open", OUTPUTS_DIR])
             self._set_status(f"Папка результатов: {OUTPUTS_DIR}", TEXT, log=False)
         except Exception as exc:
@@ -1703,22 +1748,88 @@ class FaceSwapApp(ctk.CTk):
             else:
                 frame.grid_remove()
 
-    def _on_close(self) -> None:
+    # -------------------------------------------------------------- shutdown
+    def shutdown(self) -> None:
+        """Stop timers/threads and close the tab's resources (called by the shell).
+
+        Safe to call more than once and safe on a tab that never started any
+        work. Stops the event/Webcam polling timers, cancels running jobs,
+        signals the webcam thread and stops the worker threads gracefully.
+        """
+        if getattr(self, "_shutdown_done", False):
+            return
+        self._shutdown_done = True
         try:
             self._cancel_event.set()
+        except Exception:
+            pass
+        try:
             if self._webcam_stop is not None:
                 self._webcam_stop.set()
         except Exception:
             pass
-        self.destroy()
+        # Cancel Tk timers (polling loops) so they stop rescheduling themselves.
+        for attr in ("_poll_after_id", "_webcam_after_id"):
+            try:
+                aid = getattr(self, attr, None)
+                if aid is not None:
+                    self.after_cancel(aid)
+            except Exception:
+                pass
+            try:
+                setattr(self, attr, None)
+            except Exception:
+                pass
+        # Give worker threads a short chance to finish; they are daemons, so
+        # shutdown never blocks the closing UI for long.
+        for th in (self._worker, self._webcam_thread):
+            try:
+                if th is not None and th.is_alive():
+                    th.join(timeout=2.0)
+            except Exception:
+                pass
+        # Do not destroy widgets: the shell closes the window right after.
+        # Just flush the log and disable pending callbacks.
+        try:
+            self._log("Вкладка «Замена лиц» остановлена.")
+        except Exception:
+            pass
+
+    def _on_close(self) -> None:
+        """Standalone window close handler (used by faceswap_main.py)."""
+        try:
+            self.shutdown()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
-# Точка входа для прямого запуска ui.py (обычно используется run_faceswap.py)
+# Точка входа для прямого запуска вкладки: python faceswap/fs_tab.py
+# (обычно используется faceswap_main.py)
 # ---------------------------------------------------------------------------
 def main() -> None:
-    app = FaceSwapApp()
-    app.mainloop()
+    import customtkinter as ctk
+
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("dark-blue")
+    root = ctk.CTk(fg_color=BG)
+    root.title("VirtualLive · Замена лиц")
+    root.geometry("1220x820")
+    root.minsize(1080, 740)
+    try:
+        ico = os.path.join(BASE_DIR, "faceswap.ico")
+        if os.path.isfile(ico):
+            root.iconbitmap(ico)
+    except Exception:
+        pass
+    tab = FaceSwapTab(root)
+    tab.pack(fill="both", expand=True)
+    root.protocol("WM_DELETE_WINDOW", lambda: (tab.shutdown(), root.destroy()))
+    root.mainloop()
 
 
 if __name__ == "__main__":

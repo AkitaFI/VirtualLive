@@ -1,0 +1,11 @@
+# VirtualLive runtime dependencies — Linux x86_64 (Python 3.11)
+# Install order (see .github/workflows/release.yml):
+#   pip install -r base.txt
+#   pip install --ignore-requires-python -r colab.txt
+#   pip install -r linux.txt
+#   pip install --no-deps insightface==2.2
+-r base.txt
+# onnxruntime 1.23.2 is the last release with cp311 wheels for BOTH macOS
+# arm64 and macOS x86_64; Linux uses the same version for parity.
+onnxruntime==1.23.2
+opencv-python-headless==5.1.0.95

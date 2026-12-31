@@ -13,7 +13,7 @@ DLC code is copied):
                  └─► output: OpenCV window, OBS Virtual Camera, and/or callback
                      (the UI embeds the frames in its "Веб-камера" tab).
 
-The swap model on a T600 4 GB needs ~0.35–0.45 s per face (≈2–3 updates/s);
+The swap model on a 4 GB GPU needs ~0.35–0.45 s per face (≈2–3 updates/s);
 the tracker and async paste keep the preview at 20–30 fps while the face
 content refreshes at the model's speed.
 """
@@ -33,6 +33,17 @@ from live_tracker import LiveFaceTracker, TrackedFace
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
+def _platform_name() -> str:
+    """'windows' | 'macos' | 'linux' (matches engine.platform_name)."""
+    try:
+        from engine import platform_name
+        return platform_name()
+    except Exception:
+        if os.name == "nt":
+            return "windows"
+        return "macos" if __import__("sys").platform == "darwin" else "linux"
+
+
 class VirtualCameraError(RuntimeError):
     pass
 
@@ -40,28 +51,71 @@ class VirtualCameraError(RuntimeError):
 # ---------------------------------------------------------------------------
 # Devices / virtual camera
 # ---------------------------------------------------------------------------
+def _camera_backend() -> int:
+    """Platform camera backend: DirectShow / AVFoundation / V4L2."""
+    try:
+        from engine import camera_backend
+        return int(camera_backend())
+    except Exception:
+        return 0
+
+
+# Camera names per OS used to detect a virtual camera device in the device list.
+_VIRTUAL_CAM_HINTS = (
+    "obs", "virtual", "obs virtual camera", "droidcam", "iriun",
+    "snap camera", "manycam", "xsplit", "v4l2loopback",
+)
+
+
+def _is_virtual_camera_name(name: str) -> bool:
+    low = (name or "").lower()
+    return any(h in low for h in _VIRTUAL_CAM_HINTS)
+
+
+def _enumerate_named_cameras():
+    """Return [(index, name)] using cv2-enumerate-cameras when supported.
+
+    ``cv2_enumerate_cameras`` supports Windows (DirectShow/MSMF), macOS
+    (AVFoundation) and Linux (V4L2/GStreamer) in 1.4.0; on any unsupported
+    platform or import failure this raises and the caller falls back to plain
+    OpenCV index probing.
+    """
+    from cv2_enumerate_cameras import enumerate_cameras
+    backend = _camera_backend()
+    infos = list(enumerate_cameras(backend)) if backend else list(enumerate_cameras())
+    out = []
+    for info in infos:
+        name = str(getattr(info, "name", "") or f"Камера {info.index}")
+        out.append((int(info.index), name))
+    return out
+
+
 def list_cameras_detailed(max_index: int = 8) -> List[Dict[str, object]]:
-    """List DirectShow cameras with names (index, name, is_virtual)."""
+    """List cameras with names where the OS allows it.
+
+    Windows: DirectShow enumeration via cv2-enumerate-cameras (fallback: probe
+    indices with CAP_DSHOW). macOS: AVFoundation enumeration; Linux: V4L2
+    enumeration. If named enumeration is unavailable, OpenCV index probing with
+    the platform backend is used (generic names «Камера N»).
+    """
     found: List[Dict[str, object]] = []
     try:
-        from cv2_enumerate_cameras import enumerate_cameras
-        infos = list(enumerate_cameras(cv2.CAP_DSHOW))
-        for info in infos:
-            name = str(getattr(info, "name", "") or f"Камера {info.index}")
+        for index, name in _enumerate_named_cameras():
             found.append({
-                "index": int(info.index),
+                "index": int(index),
                 "name": name,
-                "is_virtual": "obs" in name.lower() or "virtual" in name.lower(),
+                "is_virtual": _is_virtual_camera_name(name),
             })
         if found:
             return found
     except Exception:
         pass
-    # Fallback: probe indices without names
+    # Fallback: probe indices without names using the platform backend.
+    backend = _camera_backend()
     for i in range(max_index):
         cap = None
         try:
-            cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
+            cap = cv2.VideoCapture(i, backend) if backend else cv2.VideoCapture(i)
             if cap is not None and cap.isOpened():
                 ok, fr = cap.read()
                 if ok and fr is not None:
@@ -79,45 +133,116 @@ def physical_cameras(max_index: int = 8) -> List[Dict[str, object]]:
     return [c for c in list_cameras_detailed(max_index) if not c["is_virtual"]]
 
 
+# Virtual-camera backend preference per OS and the expected device name hints.
+def _virtual_cam_backends() -> Tuple[str, ...]:
+    p = _platform_name()
+    if p == "windows":
+        return ("obs",)
+    if p == "macos":
+        # pyvirtualcam 0.15 registers 'obs' on macOS (CoreMedia extension or
+        # DAL plugin depending on the macOS release); keep 'coremedia' as a
+        # best-effort alias for custom/older builds.
+        return ("obs", "coremedia")
+    return ("v4l2loopback", "obs")
+
+
+def _virtual_cam_hint() -> str:
+    p = _platform_name()
+    if p == "windows":
+        return ("Установите/запустите OBS Studio 30+ (драйвер «OBS Virtual Camera») "
+                "или выберите вывод «Превью в окне».")
+    if p == "macos":
+        return ("Установите/запустите OBS Studio (виртуальная камера OBS) или "
+                "выберите вывод «Превью в окне».")
+    return ("Установите OBS Studio (виртуальная камера OBS) или модуль v4l2loopback "
+            "(например: sudo modprobe v4l2loopback video_nr=10 card_label=\"OBS Virtual Camera\" "
+            "exclusive_caps=1) и выберите «Превью в окне», если камера недоступна.")
+
+
+def virtual_camera_display_name() -> str:
+    """Short platform-appropriate name of the virtual camera output."""
+    p = _platform_name()
+    if p == "windows":
+        return "OBS Virtual Camera"
+    if p == "macos":
+        return "OBS Virtual Camera"
+    return "виртуальная камера (v4l2loopback / OBS)"
+
+
+def virtual_camera_receiver_hint() -> str:
+    """Hint shown above the webcam tab: which camera to pick in the receiver."""
+    p = _platform_name()
+    if p == "windows":
+        return ("Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
+                "выберите «Виртуальная камера», а в приложении-получателе укажите камеру "
+                "«OBS Virtual Camera». Нужен установленный OBS Studio (драйвер виртуальной камеры). "
+                "На 4 ГБ GPU лицо обновляется ~2–4 раза/с, превью идёт плавно "
+                "(трекинг LK + асинхронный свап).")
+    if p == "macos":
+        return ("Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
+                "выберите «Виртуальная камера» (нужен OBS Studio с виртуальной камерой OBS), "
+                "а в приложении-получателе укажите «OBS Virtual Camera». "
+                "Если виртуальная камера недоступна — используйте «Превью в окне».")
+    return ("Совет: для трансляции заменённого лица в Discord/OBS/игры выберите "
+            "«Виртуальная камера» (нужен OBS Studio или v4l2loopback; в приложении-получателе "
+            "укажите «OBS Virtual Camera» / устройство v4l2loopback). "
+            "Если виртуальная камера недоступна — используйте «Превью в окне».")
+
+
+def _open_virtual_cam(width: int, height: int, fps: float, backend: Optional[str] = None):
+    """Open pyvirtualcam trying the platform backends in order.
+
+    Returns (cam, backend_name). Raises RuntimeError with the collected errors.
+    """
+    import pyvirtualcam
+
+    backends = (backend,) if backend else _virtual_cam_backends()
+    errors = []
+    for name in backends:
+        try:
+            cam = pyvirtualcam.Camera(
+                width=int(width), height=int(height), fps=float(fps),
+                fmt=pyvirtualcam.PixelFormat.BGR, backend=name, print_fps=False,
+            )
+            return cam, name
+        except Exception as exc:  # try the next backend
+            errors.append(f"'{name}': {exc}")
+    raise RuntimeError("; ".join(errors))
+
+
 def virtual_camera_available() -> Tuple[bool, str]:
-    """Check that pyvirtualcam + OBS Virtual Camera driver are usable."""
+    """Check that pyvirtualcam + a virtual camera device are usable."""
     try:
-        import pyvirtualcam
+        import pyvirtualcam  # noqa: F401
     except Exception as exc:
         return False, f"pyvirtualcam не установлен: {exc}"
     try:
-        cam = pyvirtualcam.Camera(width=64, height=64, fps=10, backend="obs", print_fps=False)
+        cam, backend = _open_virtual_cam(64, 64, 10)
         dev = cam.device
         cam.close()
-        return True, str(dev)
+        return True, f"{dev} ({backend})"
     except Exception as exc:
         return False, (
-            "OBS Virtual Camera недоступна: "
-            f"{exc}. Установите/запустите OBS Studio 30+ (драйвер OBS Virtual Camera) "
-            "или выберите вывод «Окно-превью»."
+            "Виртуальная камера недоступна: "
+            f"{exc}. {_virtual_cam_hint()}"
         )
 
 
 class VirtualCameraOutput:
-    """Wraps pyvirtualcam with the OBS Virtual Camera backend (RGB, 16:9/4:3)."""
+    """Wraps pyvirtualcam with the platform virtual camera backend (RGB, 16:9/4:3)."""
 
     def __init__(self, width: int = 640, height: int = 480, fps: float = 30.0,
-                 backend: str = "obs") -> None:
+                 backend: Optional[str] = None) -> None:
         try:
-            import pyvirtualcam
+            import pyvirtualcam  # noqa: F401
         except Exception as exc:
             raise VirtualCameraError(f"pyvirtualcam не установлен: {exc}") from exc
         try:
-            self.cam = pyvirtualcam.Camera(
-                width=int(width), height=int(height), fps=float(fps),
-                fmt=pyvirtualcam.PixelFormat.BGR, backend=backend, print_fps=False,
-            )
+            self.cam, self.backend = _open_virtual_cam(width, height, fps, backend)
         except Exception as exc:
             raise VirtualCameraError(
-                "OBS Virtual Camera недоступна. Проверьте, что установлен OBS Studio "
-                "и драйвер «OBS Virtual Camera» (иногда нужно один раз запустить OBS "
-                "или установить виртуальную камеру из меню OBS). "
-                f"Техническая причина: {exc}"
+                "Виртуальная камера недоступна. " + _virtual_cam_hint() +
+                f" Техническая причина: {exc}"
             ) from exc
         self.device = getattr(self.cam, "device", "OBS Virtual Camera")
         self.width = int(width)
@@ -145,8 +270,8 @@ class VirtualCameraOutput:
 # "preview" — cv2 window (or UI callback) only
 # "obs"     — OBS Virtual Camera (+ optional preview window/callback)
 def _open_capture(camera_index: int):
-    backend = cv2.CAP_DSHOW if os.name == "nt" else 0
-    cap = cv2.VideoCapture(camera_index, backend)
+    backend = _camera_backend()
+    cap = cv2.VideoCapture(camera_index, backend) if backend else cv2.VideoCapture(camera_index)
     if cap is None or not cap.isOpened():
         cap = cv2.VideoCapture(camera_index)
     if cap is None or not cap.isOpened():
@@ -184,7 +309,7 @@ def run_webcam(
     output_mode: str = "preview",
     virtual_cam: bool = False,
     show_window: bool = True,
-    window_name: str = "AI Face Swap — камера (q / ESC — выход)",
+    window_name: str = "VirtualLive · Замена лиц — камера (q / ESC — выход)",
     stop_event: Optional[threading.Event] = None,
     status_cb: Optional[Callable[[str], None]] = None,
     frame_cb: Optional[Callable[[np.ndarray, float], None]] = None,
@@ -253,7 +378,7 @@ def run_webcam(
 
         use_obs = output_mode == "obs" or virtual_cam
         if use_obs:
-            status("Открытие OBS Virtual Camera…")
+            status("Открытие виртуальной камеры…")
             vcam = VirtualCameraOutput(width=640, height=480, fps=virtual_fps)
 
         cap = _open_capture(camera_index)
@@ -285,7 +410,6 @@ def run_webcam(
             while not worker_stop.is_set():
                 with lock:
                     job = state["job"]
-                    gen = state["generation"]
                     state["job"] = None
                 if job is None:
                     time.sleep(0.004)
@@ -301,10 +425,15 @@ def run_webcam(
                         )
                     dt = (time.perf_counter() - ts) * 1000.0
                     with lock:
-                        if state["generation"] == gen:
-                            state["result"] = (bgr_fake, M, face)
-                            state["swaps"] += 1
-                            state["swap_ms"] = 0.8 * state["swap_ms"] + 0.2 * dt
+                        # The worker always processes the newest job (the main
+                        # loop overwrites state["job"]), so a completed result
+                        # is published even if newer frames arrived meanwhile:
+                        # the main loop pastes it with the *current* frame
+                        # alignment / guards identity, keeping the preview
+                        # refreshed at the model's speed (~2-4 updates/s).
+                        state["result"] = (bgr_fake, M, face)
+                        state["swaps"] += 1
+                        state["swap_ms"] = 0.8 * state["swap_ms"] + 0.2 * dt
                 except Exception:
                     pass
 
@@ -394,8 +523,18 @@ def run_webcam(
                         result = state["result"]
                     if result is not None:
                         bgr_fake, M = result[0], result[1]
-                        out = _paste_result(frame, bgr_fake, M, face, color_match=color_match)
-                        swapped = True
+                        # Only paste a cached result that belongs to the same
+                        # face currently on screen (a detector jump to another
+                        # person must not reuse the previous alignment).
+                        same = True
+                        try:
+                            from dlc_look import is_same_target
+                            same = is_same_target(result[2] if len(result) > 2 else None, face)
+                        except Exception:
+                            same = True
+                        if same:
+                            out = _paste_result(frame, bgr_fake, M, face, color_match=color_match)
+                            swapped = True
                 else:
                     try:
                         bgr_fake, M = engine.swapper.get(frame, face, source_face, paste_back=False)
@@ -444,7 +583,7 @@ def run_webcam(
                 try:
                     vcam.send(out)
                 except Exception as exc:
-                    raise VirtualCameraError(f"OBS Virtual Camera: {exc}") from exc
+                    raise VirtualCameraError(f"Виртуальная камера: {exc}") from exc
             if frame_cb is not None:
                 try:
                     frame_cb(out, fps)
@@ -511,5 +650,6 @@ def run_webcam(
 __all__ = [
     "run_webcam", "LiveFaceTracker", "TrackedFace", "VirtualCameraOutput",
     "VirtualCameraError", "list_cameras_detailed", "physical_cameras",
-    "virtual_camera_available",
+    "virtual_camera_available", "virtual_camera_display_name",
+    "virtual_camera_receiver_hint",
 ]

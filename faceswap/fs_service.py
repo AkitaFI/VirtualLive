@@ -4,7 +4,7 @@
 Runs NEXT TO the RVC voice server (``server_streaming.py``) in the same Colab
 T4 runtime and the same SSH tunnel.  The RVC server auto-detects this service
 on 127.0.0.1:8766 and proxies ``/fs/*`` to it, so one T4 and one tunnel serve
-both the voice changer and AI Face Swap.
+both the voice changer and VirtualLive face swap.
 
 Endpoints (all JSON unless noted)
 ---------------------------------
@@ -55,6 +55,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+# Models dir default: VL_FS_MODELS (installer) -> FS_MODELS -> faceswap/models.
+_DEFAULT_MODELS = (
+    (os.environ.get("VL_FS_MODELS") or "").strip()
+    or (os.environ.get("FS_MODELS") or "").strip()
+    or os.path.join(HERE, "models")
+)
+
+# Hide console windows for helper processes on Windows (no-op elsewhere).
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _subprocess_kwargs() -> dict:
+    kw: dict = {}
+    if _NO_WINDOW:
+        kw["creationflags"] = _NO_WINDOW
+    return kw
+
 VERSION = "1.0"
 SWAPPER_FILE = "inswapper_128.onnx"
 SWAPPER_SIZE = 554253681
@@ -77,7 +94,14 @@ class Cancelled(Exception):
 
 
 def _pick_providers():
-    """CUDA -> DirectML -> CPU; returns (providers_list, available_names)."""
+    """Pick execution providers for the service host OS; returns (list, names).
+
+    Windows: CUDA -> DirectML -> CPU (local CUDA if onnxruntime-gpu is present;
+             on the Colab T4 runtime only CUDA is available, so it wins).
+    macOS:   CoreML -> CPU (best effort; CoreML needs onnxruntime >= 1.16 with
+             the CoreML EP in the macOS wheel).
+    Linux:   CUDA -> CPU.
+    """
     names = []
     try:
         import onnxruntime as ort
@@ -91,6 +115,10 @@ def _pick_providers():
         names = []
     if "CUDAExecutionProvider" in names:
         return ["CUDAExecutionProvider", "CPUExecutionProvider"], names
+    if sys.platform == "darwin":
+        if "CoreMLExecutionProvider" in names:
+            return ["CoreMLExecutionProvider", "CPUExecutionProvider"], names
+        return ["CPUExecutionProvider"], names
     if "DmlExecutionProvider" in names:
         return [("DmlExecutionProvider", {}), "CPUExecutionProvider"], names
     return ["CPUExecutionProvider"], names
@@ -159,7 +187,8 @@ def _mux_video(silent_video: str, original_video: str, out_path: str) -> bool:
             "-movflags", "+faststart", "-shortest", out_path,
         ]
         try:
-            r = subprocess.run(base, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
+            r = subprocess.run(base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               timeout=1800, **_subprocess_kwargs())
             if r.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
                 return True
         except Exception:
@@ -170,7 +199,8 @@ def _mux_video(silent_video: str, original_video: str, out_path: str) -> bool:
                 "-i", silent_video,
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
                 "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path,
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800,
+                **_subprocess_kwargs())
             if r.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
                 return True
         except Exception:
@@ -332,7 +362,8 @@ class Service:
         _log("insightface not installed - pip install (a few seconds on T4)…")
         try:
             r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "insightface"],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+                               **_subprocess_kwargs())
             _log("pip insightface rc=%s" % r.returncode)
             if r.returncode != 0:
                 raise RuntimeError("pip install insightface failed: " +
@@ -1044,7 +1075,8 @@ def main(argv=None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=int(os.environ.get("FS_PORT", "8766")))
     ap.add_argument("--root", default=os.environ.get("FS_ROOT", HERE))
-    ap.add_argument("--models", default=os.environ.get("FS_MODELS", os.path.join(HERE, "models")))
+    ap.add_argument("--models", default=_DEFAULT_MODELS,
+                    help="faceswap models dir (default: VL_FS_MODELS / FS_MODELS / <here>/models)")
     ap.add_argument("--pc-base", default=os.environ.get("FS_PC_BASE", ""),
                     help="PC static server base URL (http://127.0.0.1:19000); '' disables pulling")
     ap.add_argument("--rvc-health", default=os.environ.get("FS_RVC_HEALTH", ""),

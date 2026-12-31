@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Remote worker for AI Face Swap on Colab T4 (runs as a plain script).
+"""Remote worker for VirtualLive face swap on Colab T4 (runs as a plain script).
 
 CLI: python fs_worker.py /content/faceswap/work/job.json
 

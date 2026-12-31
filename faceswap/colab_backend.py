@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Face swap on a Colab T4 GPU via rvc-cloud's native Windows colab-cli stack.
+"""Face swap on a Colab T4 GPU via VirtualLive's native colab-cli stack.
 
-Why: a T4 is ~10x faster than the local T600 for inswapper + GFPGAN. This
-module reuses the already working setup from ``rvc-cloud`` (``wincolab.py`` +
-``pycolab/Scripts/colab.exe``), but uses a **separate session** (default
+Why: a T4 is ~10x faster than a local GPU for inswapper + GFPGAN. This module
+reuses the already working setup from ``voice/colab_runtime.py`` +
+``voice/pycolab/Scripts/colab.exe``, but uses a **separate session** (default
 ``faceswap``) and does **not** touch the RVC session or its tunnel ports
 (8788/8765/19000/19002). Only ``colab exec/upload/download`` are used, over
 colab-cli's own WebSocket channel.
+
+The shared-T4 backend (``shared_backend.py``) is the default in the UI; this
+legacy separate-session backend remains available as a fallback and still works
+if someone explicitly chooses it.
 
 Public API
 ----------
@@ -30,15 +34,30 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WS_ROOT = os.path.dirname(BASE_DIR)
-RVC_CLOUD = os.path.join(WS_ROOT, "rvc-cloud")
+# Voice module directory: <root>/voice (was rvc-cloud in the legacy layout).
+RVC_CLOUD = os.environ.get("VL_VOICE_DIR") or os.path.join(WS_ROOT, "voice")
 
-# rvc-cloud/wincolab.py is the canonical implementation we reuse.
+# voice/colab_runtime.py is the canonical implementation we reuse.
 if RVC_CLOUD not in sys.path:
     sys.path.insert(0, RVC_CLOUD)
 
+
+def _import_runtime():
+    """Import colab_runtime (VirtualLive) with a fallback to legacy wincolab."""
+    try:
+        import colab_runtime
+        return colab_runtime
+    except Exception:
+        import wincolab  # type: ignore[import-not-found]
+        return wincolab
+
+
 SESSION = os.environ.get("FACESWAP_COLAB_SESSION", "faceswap")
-DEFAULT_ACCOUNT_ORDER = [1, 2, 4, 5, 6, 3, 7]  # legacy fallback order (shared T4 uses wincolab.account_order)
-MODELS_DIR = os.path.join(BASE_DIR, "models")
+MODELS_DIR = (
+    (os.environ.get("VL_FS_MODELS") or "").strip()
+    or (os.environ.get("FS_MODELS") or "").strip()
+    or os.path.join(BASE_DIR, "models")
+)
 REMOTE_ROOT = "/content/faceswap"
 REMOTE_MODELS = REMOTE_ROOT + "/models"
 REMOTE_WORK = REMOTE_ROOT + "/work"
@@ -67,13 +86,13 @@ class ColabUnavailable(RuntimeError):
 # ---------------------------------------------------------------------------
 class _Colab:
     def __init__(self, account: int, session: str = SESSION, log=None) -> None:
-        import wincolab  # rvc-cloud native stack
-        self.wc = wincolab
+        wc = _import_runtime()  # colab_runtime (VirtualLive) / legacy wincolab
+        self.wc = wc
         self.account = int(account)
         self.session = session
         self.log = log or (lambda m: None)
-        self.colab = wincolab.find_colab()
-        self.env = wincolab.account_env(self.account)
+        self.colab = wc.find_colab()
+        self.env = wc.account_env(self.account)
 
     def _run(self, args: Sequence[str], timeout: float = 120.0,
              stdin_text: Optional[str] = None, cwd: Optional[str] = None) -> Tuple[int, str]:
@@ -237,15 +256,24 @@ class ColabT4Backend:
 
     # -- discovery / session ------------------------------------------------
     def _accounts(self) -> List[int]:
+        """Accounts to try for the legacy separate session.
+
+        Order comes from colab_runtime.account_order() (fresh accounts first,
+        cooled ones last; no hardcoded per-user account numbers) so the
+        separate backend and the shared T4 share the same account policy.
+        """
         try:
-            import wincolab
-            nums = [a["n"] for a in wincolab.list_accounts()]
+            wc = _import_runtime()
+            nums = [a["n"] for a in wc.list_accounts()]
         except Exception:
             return []
         if self.account:
             return [self.account] if self.account in nums else []
-        order = [n for n in DEFAULT_ACCOUNT_ORDER if n in nums]
-        # any extra accounts not in the default order
+        try:
+            order = [n for n in wc.account_order() if n in nums]
+        except Exception:
+            order = []
+        # any extra accounts not returned by account_order
         order += [n for n in sorted(nums) if n not in order]
         return order
 
@@ -256,7 +284,7 @@ class ColabT4Backend:
         accts = self._accounts()
         info["accounts"] = accts
         if not accts:
-            info["reason"] = "Не найдены аккаунты Colab (rvc-cloud/winaccounts)."
+            info["reason"] = "Не найдены аккаунты Colab (voice/accounts)."
             return info
         # Check the already chosen/connected account first, then the rest.
         prefer = []
@@ -289,7 +317,7 @@ class ColabT4Backend:
             return True, "reused"
         accts = self._accounts()
         if not accts:
-            return False, "Не найдены аккаунты Colab (rvc-cloud/winaccounts)."
+            return False, "Не найдены аккаунты Colab (voice/accounts)."
         deadline = time.time() + timeout
         errors: List[str] = []
         for n in accts:
@@ -306,8 +334,8 @@ class ColabT4Backend:
                 self.log(f"Colab: используется готовая T4 сессия '{self.session}' (аккаунт {n})")
                 return True, "reused"
             if n == 3 and any(a != 3 for a in accts):
-                # account 3 hosts the live RVC session — don't spend it on faceswap
-                # unless it is the only option.
+                # Account 3 may host the live RVC session — don't spend it on
+                # faceswap unless it is the only option.
                 continue
             self.log(f"Colab: создаю T4 сессию '{self.session}' на аккаунте {n}…")
             ok, why = cli.new_t4(timeout=min(300.0, max(60.0, deadline - time.time())))
@@ -417,7 +445,7 @@ def pull(url, dst, want, timeout=180):
             print("ERR", os.path.basename(dst), repr(e)); time.sleep(2)
     return False
 
-# 1) models via PC reverse tunnel (rvc-cloud file server on 19000)
+# 1) models via PC reverse tunnel (VirtualLive file server on 19000)
 pc = "http://127.0.0.1:19000/faceswap/models/"
 ok1 = pull(pc + "inswapper_128.onnx", MODELS + "/inswapper_128.onnx", 554253681)
 ok2 = True

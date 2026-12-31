@@ -1,0 +1,32 @@
+#!/bin/bash
+# VirtualLive macOS launcher (inside VirtualLive.app/Contents/MacOS/VirtualLive).
+#
+# Starts the bundled Python runtime with the app that ships inside
+# Contents/Resources/app (app.py, vl, voice, faceswap, runtime, ...).
+# The whole app lives in the bundle's Resources so the application root is
+# writable when the bundle is installed into ~/Applications.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RES="$(cd "$HERE/../Resources" && pwd)"
+APP_ROOT="$RES/app"
+PY="$APP_ROOT/runtime/python/bin/python3"
+
+if [ ! -x "$PY" ]; then
+    osascript -e 'display alert "VirtualLive" message "Не найден встроенный Python runtime. Переустановите VirtualLive." as critical' 2>/dev/null || true
+    echo "VirtualLive: bundled runtime not found at $PY" >&2
+    exit 1
+fi
+if [ ! -f "$APP_ROOT/app.py" ]; then
+    osascript -e 'display alert "VirtualLive" message "Не найден app.py. Переустановите VirtualLive." as critical' 2>/dev/null || true
+    echo "VirtualLive: app.py not found at $APP_ROOT" >&2
+    exit 1
+fi
+
+# Make sure quarantine on the bundled runtime does not block Python.
+xattr -dr com.apple.quarantine "$APP_ROOT/runtime" 2>/dev/null || true
+
+cd "$APP_ROOT"
+export VL_ROOT="$APP_ROOT"
+export PYTHONNOUSERSITE=1
+exec "$PY" "$APP_ROOT/app.py" "$@"

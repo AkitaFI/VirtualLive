@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Persistent user settings for RVC Voice Changer.
+"""Persistent user settings for the VirtualLive «Голос» tab.
 
-Stored in rvc-cloud/settings.json.  Every field has a sane default so an
-older / missing file never breaks the launcher.  The launcher edits these
-live: server-side values (pitch / index_rate / protect) go to POST /config,
-client-side values go to the client's control file (RVC_CONTROL_FILE).
+Stored in ``voice/settings.json`` (env ``RVC_SETTINGS_PATH`` / ``VL_SETTINGS_PATH``
+for tests).  Every field has a sane default so an older / missing file never
+breaks the launcher.  The tab edits these live: server-side values (pitch /
+index_rate / protect) go to POST /config, client-side values go to the
+client's control file (RVC_CONTROL_FILE).
 """
 from __future__ import annotations
 
@@ -14,14 +15,16 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS_PATH = os.path.join(HERE, "settings.json")
+SETTINGS_PATH = (os.environ.get("VL_SETTINGS_PATH") or os.environ.get("RVC_SETTINGS_PATH")
+                 or os.path.join(HERE, "settings.json"))
 _LOCK = threading.Lock()
 
 DEFAULTS = {
     # connection mode: "auto" = Colab -> local fallback, "cloud" = Colab only,
     # "local" = local GPU only
     "mode": "auto",
-    # voice quality (Mimicore defaults)
+    # voice quality (RVC v2 defaults: +12 semitones is the usual male->female /
+    # female->higher register shift for the 48 kHz TITAN Medium voices)
     "pitch": 12.0,
     "index_rate": 1.0,
     "protect": 0.33,
@@ -109,13 +112,21 @@ SENS_PRESETS = {
     "высокая": {"gate": 0.0003, "mult": 1.8, "hang": 0.40, "agc_target": 0.060, "agc_max": 10.0},
 }
 
-# Voice quality presets (Mimicore parity)
+# Voice quality presets (RVC v2 defaults; «Сбалансированный» = pitch +12, index 1.0)
 QUALITY_PRESETS = {
-    "Как в Mimicore": {"pitch": 12.0, "index_rate": 1.0, "protect": 0.33},
+    "Сбалансированный": {"pitch": 12.0, "index_rate": 1.0, "protect": 0.33},
     "Мягче / естественнее": {"pitch": 12.0, "index_rate": 0.75, "protect": 0.33},
     "Ярче тембр": {"pitch": 12.0, "index_rate": 1.0, "protect": 0.20},
     "Выше на октаву": {"pitch": 12.0, "index_rate": 1.0, "protect": 0.33},
 }
+
+# Legacy preset names from the original launcher: transparently migrated so an
+# old settings.json keeps working.
+_LEGACY_PRESET_ALIASES = {"Как в Mimicore": "Сбалансированный"}
+
+
+def normalize_preset(name: str) -> str:
+    return _LEGACY_PRESET_ALIASES.get(name, name)
 
 
 def client_control(settings: dict) -> dict:

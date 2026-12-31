@@ -1,0 +1,67 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# --- VirtualLive runtime data (never publish) ---
+# Account profiles / OAuth tokens (each user logs in with their own accounts)
+voice/accounts/
+voice/winaccounts/
+voice/pycolab/
+# Installed voices (only the empty registry is tracked)
+voice/voices/*
+!voice/voices/voices.json
+voice/voices_incoming/
+voice/train_jobs/
+voice/settings.json
+voice/logs/
+voice/rvc-client-rs/target*/
+# Rust build caches (rvc-client + Windows launcher + Rust integration tests)
+packaging/launcher-rs/target/
+# Shared base models and face-swap models are downloaded by the install tab
+cloud-pack/
+faceswap/models/
+faceswap/logs/
+faceswap/outputs/
+faceswap/samples/
+faceswap/.venv/
+faceswap/_dlc_probe/
+# Bundled Python runtime, downloads cache, logs
+runtime/
+cache/
+logs/
+# Local URL / test overrides
+.env
+*.local
+
+# --- Build artifacts ---
+dist/
+build/
+*.exe
+*.msi
+*.dmg
+*.pkg
+*.AppImage
+*.deb
+*.rpm
+*.zip
+*.7z
+*.tar.gz
+!packaging/**/*.zip
+
+# --- Third-party driver packages (downloaded at install time, never bundled) ---
+VBCABLE_Driver_Pack*.zip
+BlackHole*.pkg
+
+# --- OS / IDE ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp

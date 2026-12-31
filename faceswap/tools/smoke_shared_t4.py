@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""E2E: ONE shared Colab T4 for RVC voice + AI Face Swap.
+"""E2E: ONE shared Colab T4 for RVC voice + VirtualLive face swap.
 
 Verifies the whole shared-server contract through the real tunnel (8788):
   1. RVC server /health is ready (voice changer is live) — on the SAME runtime.
@@ -133,9 +133,12 @@ def main() -> int:
         h2.get("ready"), h2.get("fs_attached"), float(h2.get("uptime_sec") or 0.0)), flush=True)
 
     # confirm ONE session: the shared tunnel is the 'rvc' session; a separate
-    # 'faceswap' session must not exist (only checked when wincolab is usable).
+    # 'faceswap' session must not exist (only checked when colab_runtime is usable).
     try:
-        import wincolab as wc
+        try:
+            import colab_runtime as wc
+        except Exception:
+            import wincolab as wc
         acc = int(wc.active_account() or 0)
         other = 0
         for n in [x["n"] for x in wc.list_accounts()]:

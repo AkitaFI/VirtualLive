@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Native Windows Colab CLI account wrapper (no WSL).
+"""Cross-platform Colab CLI account wrapper for VirtualLive (Windows/macOS/Linux).
 
-Every Google account lives in its own directory under rvc-cloud/winaccounts/accountN
-with its OWN USERPROFILE/HOME/APPDATA/LOCALAPPDATA so colab-cli keeps its OAuth
-token (plaintext keyring) and session state isolated per account.
+Every Google account lives in its own directory under ``voice/accounts/accountN``
+(env ``VL_ACCOUNTS_DIR``) with its OWN HOME/USERPROFILE/APPDATA/LOCALAPPDATA and
+XDG_* dirs, so colab-cli keeps its OAuth token (plaintext keyring) and session
+state isolated per account.
 
 Usage as a small CLI for debugging:
-    python wincolab.py which            -> account dirs with tokens + emails
-    python wincolab.py exec <N> <script.py> [timeout]
+    python colab_runtime.py which            -> account dirs with tokens + emails
+    python colab_runtime.py exec <N> <script.py> [timeout]
+    python colab_runtime.py up [--account N] [--voice ID]
 """
 from __future__ import annotations
 
@@ -23,30 +25,67 @@ import time
 import urllib.parse
 import urllib.request
 
+IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 WS = os.path.dirname(HERE)
-ACCOUNTS = os.path.join(HERE, "winaccounts")
-PYCOLAB = os.path.join(HERE, "pycolab")
-COLAB = os.path.join(PYCOLAB, "Scripts", "colab.exe")
-COLAB_PY = os.path.join(PYCOLAB, "Scripts", "python.exe")
-SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
+
+
+def _env_path(name: str, default: str) -> str:
+    val = (os.environ.get(name) or "").strip()
+    return os.path.abspath(os.path.expanduser(val)) if val else default
+
+
+# Voice library / base models live in the app root (same defaults as vl.paths).
+VOICES_DIR = _env_path("VL_VOICES_DIR", _env_path("RVC_VOICES_DIR", os.path.join(HERE, "voices")))
+MODELS_DIR = _env_path("VL_MODELS_DIR", _env_path("RVC_MODELS_DIR", os.path.join(WS, "cloud-pack", "voice")))
+BASE_MODEL_FILES = ("contentvec.onnx", "rmvpe.onnx", "mel_basis.npy")
+VOICE_FILES = ("voice.onnx", "index.npy", "rvc.json", "meta.json", "reference.wav")
+
+# --- accounts directory (with migration from the legacy `winaccounts/`) ----- #
+def _resolve_accounts_dir() -> str:
+    env = (os.environ.get("VL_ACCOUNTS_DIR") or os.environ.get("RVC_ACCOUNTS_DIR") or "").strip()
+    if env:
+        return os.path.abspath(os.path.expanduser(env))
+    accounts = os.path.join(HERE, "accounts")
+    legacy = os.path.join(HERE, "winaccounts")
+    if not os.path.isdir(accounts) and os.path.isdir(legacy):
+        # One-time migration: rename winaccounts/ -> accounts/ (fall back to
+        # using the legacy directory in place if the rename is not possible).
+        try:
+            os.rename(legacy, accounts)
+        except OSError:
+            return legacy
+    return accounts
+
+
+ACCOUNTS = _resolve_accounts_dir()
+LEGACY_ACCOUNTS = os.path.join(HERE, "winaccounts")
+PYCOLAB = _env_path("RVC_PYCOLAB", _env_path("VL_PYCOLAB", os.path.join(HERE, "pycolab")))
+PYCOLAB_PY = (os.path.join(PYCOLAB, "Scripts", "python.exe") if IS_WIN
+              else os.path.join(PYCOLAB, "bin", "python3"))
+LEGACY_COLAB = (os.path.join(PYCOLAB, "Scripts", "colab.exe") if IS_WIN
+                else os.path.join(PYCOLAB, "bin", "colab"))
 SSH_KEY = os.path.join(os.path.expanduser("~"), ".ssh", "id_ed25519")
 LOGS = os.path.join(HERE, "logs")
 SESSION = os.environ.get("RVC_COLAB_SESSION", "rvc")
 CLOUD_PORT = 8788
 RUNTIME_PORT = 8765
-HTTP_PORT = 19000
-UPLOAD_PORT = 19002
+HTTP_PORT = int(os.environ.get("RVC_HTTP_PORT", "19000"))
+UPLOAD_PORT = int(os.environ.get("RVC_UPLOAD_PORT", "19002"))
 
 # --- hidden console windows ------------------------------------------------- #
 # The launcher runs under pythonw with no console; every child console process
 # (colab.exe, taskkill, ssh, http server) would otherwise flash a black window
-# on the user's desktop.  Applied to every subprocess.run/Popen in this module.
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0x08000000
+# on the user's desktop.  Windows-only: on POSIX these kwargs must stay empty.
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0x08000000 if IS_WIN else 0
 
 
 def _hidden_si():
     """STARTUPINFO that asks Windows to show the child window minimized/hidden."""
+    if not IS_WIN:
+        return None
     try:
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -58,10 +97,12 @@ def _hidden_si():
 
 def _hidden_kwargs() -> dict:
     """Keyword args hiding the console window for subprocess.run/Popen."""
-    kw = {"creationflags": CREATE_NO_WINDOW}
-    si = _hidden_si()
-    if si is not None:
-        kw["startupinfo"] = si
+    kw: dict = {}
+    if IS_WIN:
+        kw["creationflags"] = CREATE_NO_WINDOW
+        si = _hidden_si()
+        if si is not None:
+            kw["startupinfo"] = si
     return kw
 
 
@@ -82,26 +123,146 @@ def account_dir(n: int) -> str:
 
 
 def account_env(n: int) -> dict:
-    """Env that isolates colab-cli state for account n."""
+    """Env that isolates colab-cli state for account n (all OSes).
+
+    Every platform gets the full set (HOME/USERPROFILE/APPDATA/LOCALAPPDATA and
+    XDG_CONFIG_HOME/XDG_DATA_HOME/XDG_CACHE_HOME) pointing into the account
+    profile: Windows colab-cli/keyring use APPDATA/LOCALAPPDATA, macOS/Linux
+    use HOME and XDG_*.  PYTHON_KEYRING_BACKEND forces the plaintext file
+    keyring (keyring_pass.cfg) so no OS keychain / D-Bus is ever touched.
+    """
     a = account_dir(n)
     env = dict(os.environ)
     env["USERPROFILE"] = a
     env["HOME"] = a
     env["APPDATA"] = os.path.join(a, "AppData", "Roaming")
     env["LOCALAPPDATA"] = os.path.join(a, "AppData", "Local")
+    env["XDG_CONFIG_HOME"] = os.path.join(a, ".config")
+    env["XDG_DATA_HOME"] = os.path.join(a, ".local", "share")
+    env["XDG_CACHE_HOME"] = os.path.join(a, ".cache")
     env["PYTHON_KEYRING_BACKEND"] = "keyrings.alt.file.PlaintextKeyring"
     env["PYTHONIOENCODING"] = "utf-8"
-    for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME"):
-        env.pop(k, None)
     return env
 
 
+def _runtime_colab_candidates() -> list[str]:
+    """colab-cli executables next to the bundled runtime python (installed build)."""
+    out: list[str] = []
+    try:
+        # vl.paths.runtime_python() knows the bundled layout (runtime/python on
+        # Windows; runtime/python/bin/python3 elsewhere); computed locally too so
+        # the voice module works without vl/ on sys.path.
+        root = WS
+        if IS_WIN:
+            pythons = [os.path.join(root, "runtime", "python", "python.exe"),
+                       os.path.join(root, "runtime", "python", "Scripts", "python.exe")]
+            rels = [("Scripts", "colab.exe"), ("bin", "colab.exe"), ("colab.exe",)]
+        else:
+            pythons = [os.path.join(root, "runtime", "python", "bin", "python3"),
+                       os.path.join(root, "runtime", "python", "bin", "python")]
+            rels = [("bin", "colab"), ("colab",)]
+        for py in pythons:
+            if not os.path.isfile(py):
+                continue
+            base = os.path.dirname(py)
+            for rel in rels:
+                cand = os.path.join(base, *rel)
+                if os.path.isfile(cand):
+                    out.append(cand)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+_LAST_COLAB = ""  # remembered by find_colab() for run_colab()'s python fallback
+
+
+def _python_for_colab() -> str:
+    """Interpreter that has colab_cli installed (bundled runtime, legacy, current)."""
+    cands = []
+    try:
+        root = WS
+        if IS_WIN:
+            cands += [os.path.join(root, "runtime", "python", "python.exe"),
+                      os.path.join(root, "runtime", "python", "Scripts", "python.exe")]
+        else:
+            cands += [os.path.join(root, "runtime", "python", "bin", "python3"),
+                      os.path.join(root, "runtime", "python", "bin", "python")]
+    except Exception:  # noqa: BLE001
+        pass
+    cands += [PYCOLAB_PY, sys.executable]
+    for py in cands:
+        if py and os.path.isfile(py):
+            return py
+    return sys.executable
+
+
 def find_colab() -> str:
-    """Prefer the bundled colab-cli; fall back to `colab` on PATH."""
-    if os.path.isfile(COLAB):
-        return COLAB
+    """Prefer the dev checkout's colab-cli, then the bundled runtime, then PATH.
+
+    Resolution order:
+      1. ``voice/pycolab/Scripts/colab.exe`` (dev checkout, gitignored);
+      2. ``colab(.exe)`` next to the bundled runtime python (installed build);
+      3. ``colab`` on PATH;
+      4. ``python -c 'from colab_cli.cli import main; main()'`` fallback (only
+         when the module is importable by one of the known interpreters).
+    Returns "" when nothing usable is found (run_colab then reports a clear
+    error instead of an opaque spawn failure).
+    """
+    global _LAST_COLAB
+    cands = [LEGACY_COLAB] + _runtime_colab_candidates()
+    for c in cands:
+        if c and os.path.isfile(c):
+            _LAST_COLAB = c
+            return c
     w = shutil.which("colab")
-    return w or COLAB
+    if w:
+        _LAST_COLAB = w
+        return w
+    # module fallback: `python -c ...` is importable by some known interpreter.
+    # Use a scratch profile under logs/ (not an account dir): colab-cli needs a
+    # writable HOME/.config even for --help.
+    py = _python_for_colab()
+    probe = os.path.join(LOGS, "_colab_probe")
+    try:
+        os.makedirs(os.path.join(probe, ".config", "colab-cli"), exist_ok=True)
+        os.makedirs(os.path.join(probe, "AppData", "Local"), exist_ok=True)
+    except OSError:
+        probe = None
+    try:
+        env = dict(os.environ)
+        if probe:
+            env.update({
+                "HOME": probe, "USERPROFILE": probe,
+                "APPDATA": os.path.join(probe, "AppData", "Roaming"),
+                "LOCALAPPDATA": os.path.join(probe, "AppData", "Local"),
+                "XDG_CONFIG_HOME": os.path.join(probe, ".config"),
+                "XDG_DATA_HOME": os.path.join(probe, ".local", "share"),
+                "XDG_CACHE_HOME": os.path.join(probe, ".cache"),
+                "PYTHON_KEYRING_BACKEND": "keyrings.alt.file.PlaintextKeyring",
+            })
+        p = _run_hidden([py, "-c", "from colab_cli.cli import main; main()", "--help"],
+                        capture_output=True, timeout=20, env=env)
+        if p.returncode == 0:
+            _LAST_COLAB = "__module__"
+            return "__module__"
+    except Exception:  # noqa: BLE001
+        pass
+    _LAST_COLAB = ""
+    return ""
+
+
+def colab_command() -> list[str]:
+    """Full argv prefix for invoking colab-cli (executable or python module)."""
+    c = find_colab()
+    if c == "__module__":
+        return [_python_for_colab(), "-c", "from colab_cli.cli import main; main()"]
+    return [c]
+
+
+def python_for_colab() -> str:
+    """Public: interpreter that can run colab_cli / login_helper (runtime, legacy, current)."""
+    return _python_for_colab()
 
 
 def run_colab(n: int, args: list[str], timeout: float = 120.0, stdin_text: str | None = None,
@@ -109,8 +270,11 @@ def run_colab(n: int, args: list[str], timeout: float = 120.0, stdin_text: str |
     env = account_env(n)
     if extra_env:
         env.update(extra_env)
+    cmd = colab_command()
+    if not cmd or not cmd[0]:
+        return 1, "colab-cli не найден (voice/pycolab, runtime или PATH)"
     try:
-        p = _run_hidden([find_colab()] + list(args), env=env,
+        p = _run_hidden(cmd + list(args), env=env,
                         input=(stdin_text.encode("utf-8") if stdin_text is not None else None),
                         capture_output=True, timeout=timeout)
         out = (p.stdout or b"").decode("utf-8", "replace") + (p.stderr or b"").decode("utf-8", "replace")
@@ -136,28 +300,82 @@ def _read_email(n: int) -> str:
         return ""
 
 
+def _x_roots() -> list[str]:
+    """Account roots to inspect (ACCOUNTS plus the legacy dir if it still exists)."""
+    roots = [ACCOUNTS]
+    if os.path.isdir(LEGACY_ACCOUNTS) and os.path.abspath(LEGACY_ACCOUNTS) not in {
+            os.path.abspath(r) for r in roots}:
+        roots.append(LEGACY_ACCOUNTS)
+    return roots
+
+
+def _account_roots() -> list[str]:
+    """All directories that can hold accountN profiles (handles migration)."""
+    out = []
+    for r in _x_roots():
+        if r and os.path.isdir(r):
+            out.append(r)
+    return out
+
+
 def _has_token(n: int) -> bool:
-    """Check the account's plaintext keyring for an oauth token (fast, no network)."""
-    kp = os.path.join(account_dir(n), "AppData", "Local", "Python Keyring", "keyring_pass.cfg")
-    try:
-        with open(kp, encoding="utf-8", errors="replace") as f:
-            txt = f.read()
-        return "oauth_5ftoken" in txt or "oauth_token" in txt
-    except Exception:
-        return False
+    """True when the account profile holds a colab-cli OAuth token.
+
+    The keyring file path differs by OS:
+      * Windows: <profile>/AppData/Local/Python Keyring/keyring_pass.cfg
+      * Linux:   <profile>/.local/share/python_keyring/keyring_pass.cfg
+      * macOS:   <profile>/Library/... or XDG data dir (keyrings.alt fallback)
+    so search recursively under the account dir, and also accept the legacy
+    plaintext token at <profile>/.config/colab-cli/token.json.
+    """
+    dirs = [os.path.join(r, "account%d" % int(n)) for r in _account_roots()]
+    dirs.append(account_dir(n))
+    seen: set[str] = set()
+    for a in dirs:
+        if not a or a in seen or not os.path.isdir(a):
+            continue
+        seen.add(a)
+        legacy = os.path.join(a, ".config", "colab-cli", "token.json")
+        try:
+            if os.path.isfile(legacy) and os.path.getsize(legacy) > 20:
+                with open(legacy, encoding="utf-8", errors="replace") as f:
+                    if "token" in f.read(4096):
+                        return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for root, _dirs, files in os.walk(a):
+                if "keyring_pass.cfg" not in files:
+                    continue
+                kp = os.path.join(root, "keyring_pass.cfg")
+                try:
+                    with open(kp, encoding="utf-8", errors="replace") as f:
+                        txt = f.read()
+                except Exception:  # noqa: BLE001
+                    continue
+                if "oauth_5ftoken" in txt or "oauth_token" in txt:
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
 
 
 def account_numbers() -> list[int]:
-    out = []
-    if os.path.isdir(ACCOUNTS):
-        for name in os.listdir(ACCOUNTS):
-            if name.startswith("account"):
-                try:
-                    n = int(name[len("account"):])
-                except ValueError:
-                    continue
-                if os.path.isdir(os.path.join(ACCOUNTS, name)):
-                    out.append(n)
+    out: list[int] = []
+    for root in _account_roots():
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith("account"):
+                continue
+            try:
+                n = int(name[len("account"):])
+            except ValueError:
+                continue
+            if os.path.isdir(os.path.join(root, name)):
+                out.append(n)
     return sorted(out)
 
 
@@ -174,9 +392,14 @@ def list_accounts() -> list[dict]:
 
 def ensure_account_dir(n: int) -> str:
     a = account_dir(n)
-    for sub in (os.path.join(a, "AppData", "Local", "Python Keyring"),
-                os.path.join(a, "AppData", "Roaming"),
-                os.path.join(a, ".config", "colab-cli")):
+    dirs = [
+        os.path.join(a, "AppData", "Local", "Python Keyring"),
+        os.path.join(a, "AppData", "Roaming"),
+        os.path.join(a, ".config", "colab-cli"),
+        os.path.join(a, ".local", "share", "python_keyring"),
+        os.path.join(a, ".cache"),
+    ]
+    for sub in dirs:
         os.makedirs(sub, exist_ok=True)
     kp = os.path.join(a, ".config", "colab-cli", "settings.json")
     if not os.path.isfile(kp):
@@ -367,37 +590,171 @@ def tunnel_owner(port: int = CLOUD_PORT) -> int:
         return 0
 
 
-def _win_ssh_config(session: str) -> str:
+def find_ssh() -> str:
+    """ssh executable for this OS (OpenSSH on Windows 10+, /usr/bin/ssh elsewhere)."""
+    if IS_WIN:
+        cands = [
+            os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "OpenSSH", "ssh.exe"),
+            r"C:\Windows\System32\OpenSSH\ssh.exe",
+        ]
+        for c in cands:
+            if os.path.isfile(c):
+                return c
+        w = shutil.which("ssh")
+        return w or cands[0]
+    w = shutil.which("ssh")
+    if w:
+        return w
+    for c in ("/usr/bin/ssh", "/usr/local/bin/ssh", "/opt/homebrew/bin/ssh"):
+        if os.path.isfile(c):
+            return c
+    return "ssh"
+
+
+def find_ssh_keygen() -> str:
+    """ssh-keygen executable (Windows OpenSSH, /usr/bin, Homebrew)."""
+    if IS_WIN:
+        cands = [
+            os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "OpenSSH", "ssh-keygen.exe"),
+            r"C:\Windows\System32\OpenSSH\ssh-keygen.exe",
+        ]
+        for c in cands:
+            if os.path.isfile(c):
+                return c
+        return shutil.which("ssh-keygen") or cands[0]
+    w = shutil.which("ssh-keygen")
+    if w:
+        return w
+    for c in ("/usr/bin/ssh-keygen", "/usr/local/bin/ssh-keygen", "/opt/homebrew/bin/ssh-keygen"):
+        if os.path.isfile(c):
+            return c
+    return "ssh-keygen"
+
+
+def ensure_ssh_key() -> bool:
+    """Create ~/.ssh/id_ed25519 (no passphrase) when missing. True if the key exists."""
+    if os.path.isfile(SSH_KEY):
+        return True
+    try:
+        os.makedirs(os.path.dirname(SSH_KEY), exist_ok=True)
+        try:
+            os.chmod(os.path.dirname(SSH_KEY), 0o700)
+        except OSError:
+            pass
+        kg = find_ssh_keygen()
+        if not kg:
+            return False
+        subprocess.run([kg, "-t", "ed25519", "-N", "", "-f", SSH_KEY, "-q"],
+                       capture_output=True, timeout=60, **_hidden_kwargs())
+    except Exception:  # noqa: BLE001
+        pass
+    return os.path.isfile(SSH_KEY)
+
+
+def _quote_proxy(arg: str) -> str:
+    """Quote one ProxyCommand argument for the OpenSSH config parser of this OS.
+
+    Windows ssh.exe accepts double quotes; POSIX shells need single quotes
+    (paths may contain spaces, e.g. macOS Application Support / user folders).
+    """
+    if IS_WIN:
+        return '"%s"' % arg.replace('"', '\\"')
+    return "'" + arg.replace("'", "'\"'\"'") + "'"
+
+
+def _ssh_config(session: str) -> str:
     """Write an ssh config that routes colab-runtime through colab-cli proxy."""
     os.makedirs(LOGS, exist_ok=True)
-    cfg = os.path.join(LOGS, "win_ssh_config")
+    cfg = os.path.join(LOGS, "ssh_config" if not IS_WIN else "win_ssh_config")
     colab = find_colab()
+    if colab == "__module__":
+        # module fallback: run the interpreter with -c; quote per OS
+        py = _python_for_colab()
+        if IS_WIN:
+            proxy = '"%s" -c "from colab_cli.cli import main; main()" ssh --proxy-mode -s %s --identity "%s"' % (
+                py, session, SSH_KEY)
+        else:
+            proxy = "%s -c %s ssh --proxy-mode -s %s --identity %s" % (
+                _quote_proxy(py), _quote_proxy("from colab_cli.cli import main; main()"),
+                session, _quote_proxy(SSH_KEY))
+    elif IS_WIN:
+        proxy = '"%s" ssh --proxy-mode -s %s --identity "%s"' % (colab, session, SSH_KEY)
+    else:
+        proxy = "%s ssh --proxy-mode -s %s --identity %s" % (
+            _quote_proxy(colab), session, _quote_proxy(SSH_KEY))
+    known = "NUL" if IS_WIN else "/dev/null"
     text = (
         "Host colab-runtime\n"
         "  HostName colab-runtime\n"
         "  User root\n"
         "  StrictHostKeyChecking no\n"
-        "  UserKnownHostsFile NUL\n"
+        "  UserKnownHostsFile %s\n"
         "  LogLevel ERROR\n"
         "  ExitOnForwardFailure yes\n"
         "  ServerAliveInterval 20\n"
         "  ServerAliveCountMax 3\n"
-        '  ProxyCommand "%s" ssh --proxy-mode -s %s --identity "%s"\n'
-        % (colab, session, SSH_KEY)
+        "  ProxyCommand %s\n"
+        % (known, proxy)
     )
-    with open(cfg, "w", encoding="ascii") as f:
+    with open(cfg, "w", encoding="utf-8") as f:
         f.write(text)
     return cfg
 
 
+def _win_ssh_config(session: str) -> str:
+    """Backward-compatible alias for _ssh_config (old name kept for callers)."""
+    return _ssh_config(session)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if IS_WIN:
+        try:
+            r = _run_hidden(["tasklist", "/FI", "PID eq %d" % pid, "/NH"],
+                            capture_output=True, timeout=10)
+            return str(pid) in (r.stdout or b"").decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def kill_tunnel(port: int = CLOUD_PORT) -> None:
+    """Stop the SSH tunnel process for `port` (taskkill on Windows, kill on POSIX)."""
     pidfile = os.path.join(LOGS, "win_ssh_tunnel_%d.pid" % port)
+    pid = 0
     try:
         with open(pidfile, encoding="utf-8") as f:
             pid = int(f.read().strip())
-        _run_hidden(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=20)
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001
+        pid = 0
+    if pid > 0:
+        if IS_WIN:
+            try:
+                _run_hidden(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, timeout=20)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            # ssh is started in its own process group (start_new_session=True):
+            # signal the group first, then the pid itself (ssh may have forked).
+            for fn in (lambda: os.killpg(os.getpgid(pid), signal.SIGTERM),
+                       lambda: os.kill(pid, signal.SIGTERM)):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(0.4)
+            if _pid_alive(pid):
+                for fn in (lambda: os.killpg(os.getpgid(pid), signal.SIGKILL),
+                           lambda: os.kill(pid, signal.SIGKILL)):
+                    try:
+                        fn()
+                    except Exception:  # noqa: BLE001
+                        pass
     try:
         os.remove(pidfile)
     except OSError:
@@ -409,7 +766,7 @@ def kill_tunnel(port: int = CLOUD_PORT) -> None:
 
 
 def ensure_tunnel(n: int, port: int = CLOUD_PORT, session: str = SESSION, log=None, timeout: float = 45.0) -> bool:
-    """Open the Windows-native SSH tunnel: local 8788->8765, reverse 19000/19002."""
+    """Open the SSH tunnel: local 8788->8765, reverse 19000/19002."""
     def say(m):
         if log:
             log(m)
@@ -420,9 +777,10 @@ def ensure_tunnel(n: int, port: int = CLOUD_PORT, session: str = SESSION, log=No
     if tunnel_listening(port):
         kill_tunnel(port)
         time.sleep(1.0)
-    cfg = _win_ssh_config(session)
+    ensure_ssh_key()
+    cfg = _ssh_config(session)
     env = account_env(n)
-    args = [SSH, "-i", SSH_KEY, "-F", cfg, "-N",
+    args = [find_ssh(), "-i", SSH_KEY, "-F", cfg, "-N",
             "-L", "127.0.0.1:%d:127.0.0.1:%d" % (port, RUNTIME_PORT),
             "-R", "127.0.0.1:%d:127.0.0.1:%d" % (HTTP_PORT, HTTP_PORT),
             "-R", "127.0.0.1:%d:127.0.0.1:%d" % (UPLOAD_PORT, UPLOAD_PORT),
@@ -432,7 +790,10 @@ def ensure_tunnel(n: int, port: int = CLOUD_PORT, session: str = SESSION, log=No
     for attempt in (1, 2):
         fout = open(out_path, "w", encoding="utf-8", errors="replace")
         ferr = open(err_path, "w", encoding="utf-8", errors="replace")
-        p = _popen_hidden(args, env=env, stdout=fout, stderr=ferr)
+        kw = _hidden_kwargs()
+        if not IS_WIN:
+            kw["start_new_session"] = True  # own process group -> killpg works
+        p = _popen_hidden(args, env=env, stdout=fout, stderr=ferr, **kw)
         with open(os.path.join(LOGS, "win_ssh_tunnel_%d.pid" % port), "w", encoding="utf-8") as f:
             f.write(str(p.pid))
         t0 = time.time()
@@ -564,8 +925,8 @@ def push_file(n: int, local_path: str, remote_path: str, log=None, attempts: int
         say("загрузка %s не удалась (попытка %d): %s" % (name, attempt, (out or "").strip()[-200:]))
         time.sleep(2)
     # Fallback 1: pull from PC static server (reverse tunnel 19000). The static
-    # server root is the workspace, so the URL path is the file's path relative
-    # to WS (works for rvc-cloud/*.py and for anything under the workspace).
+    # server root is the app root (WS), so the URL path is the file's path
+    # relative to WS (works for voice/*.py and for anything under the app root).
     rel = None
     try:
         rp_rel = os.path.relpath(os.path.abspath(local_path), os.path.abspath(WS))
@@ -574,7 +935,7 @@ def push_file(n: int, local_path: str, remote_path: str, log=None, attempts: int
     except Exception:  # noqa: BLE001
         rel = None
     if not rel:
-        rel = "rvc-cloud/" + name
+        rel = "voice/" + name
     say("загрузка %s через exec не удалась — тяну с ПК через 19000" % name)
     if pull_from_pc(n, rel, remote_path, log=say):
         if remote_matches(n, remote_path, want):
@@ -705,13 +1066,14 @@ FS_DIR = os.path.join(WS, "faceswap")
 FS_SERVICE_PY = os.path.join(FS_DIR, "fs_service.py")
 FS_LOOK_PY = os.path.join(FS_DIR, "dlc_look.py")
 FS_BLEND_PY = os.path.join(FS_DIR, "blending.py")
+# Legacy voice-pack zip (optional fallback only; the bootstrap pulls base
+# models and voice files from the PC static server 19000 instead).
 PACK_ZIP = os.path.join(WS, "RVC-Voice-Cloud-Pack.zip")
-PACK_SIZE = 389772205
 
 # Shared-T4 runtime: the face-swap service runs next to the RVC server in the
 # SAME runtime/tunnel (auto-detected by server_streaming.py on 127.0.0.1:8766).
 FS_RUNTIME_ITEMS = [
-    (FS_BOOT_PY, "rvc-cloud/fs_bootstrap.py", "/content/fs_bootstrap.py"),
+    (FS_BOOT_PY, "voice/fs_bootstrap.py", "/content/fs_bootstrap.py"),
     (FS_SERVICE_PY, "faceswap/fs_service.py", "/content/faceswap/fs_service.py"),
     (FS_LOOK_PY, "faceswap/dlc_look.py", "/content/faceswap/dlc_look.py"),
     (FS_BLEND_PY, "faceswap/blending.py", "/content/faceswap/blending.py"),
@@ -726,49 +1088,119 @@ def _fs_items() -> list[tuple[str, str, str]]:
 def runtime_items() -> list[tuple[str, str, str]]:
     """All files pushed to a shared runtime (RVC server + face-swap service)."""
     return [
-        (BOOTSTRAP_PY, "rvc-cloud/colab_bootstrap.py", "/content/colab_bootstrap.py"),
-        (SERVER_PY, "rvc-cloud/server_streaming.py", "/content/rvc-cloud/server_streaming.py"),
-        (ONNX_PY, "rvc-cloud/rvc_onnx.py", "/content/rvc-cloud/rvc_onnx.py"),
+        (BOOTSTRAP_PY, "voice/colab_bootstrap.py", "/content/colab_bootstrap.py"),
+        (SERVER_PY, "voice/server_streaming.py", "/content/rvc-cloud/server_streaming.py"),
+        (ONNX_PY, "voice/rvc_onnx.py", "/content/rvc-cloud/rvc_onnx.py"),
     ] + _fs_items()
 
 
+def _url_ok(url: str, timeout: float = 3.0) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            r.read(16)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def ensure_file_servers(log=None) -> bool:
-    """Start native Windows static (19000) and upload (19002) servers if down."""
+    """Start PC static (19000, rooted at WS) and upload (19002) servers if down."""
     def say(m):
         if log:
             log(m)
 
-    ok = True
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/rvc-cloud/voices/voices.json" % HTTP_PORT, timeout=3) as r:
-            r.read(16)
-    except Exception:
-        say("запускаю файловый сервер 19000…")
+    # Static server: root must be the app root (WS) so /voice/voices/<id>/... and
+    # /cloud-pack/voice/... are reachable from the runtime over the tunnel.
+    if not _url_ok("http://127.0.0.1:%d/voice/voices/voices.json" % HTTP_PORT):
+        say("запускаю файловый сервер %d…" % HTTP_PORT)
         py = sys.executable
         os.makedirs(LOGS, exist_ok=True)
-        fout = open(os.path.join(LOGS, "win_http19000.log"), "a", encoding="utf-8")
-        ferr = open(os.path.join(LOGS, "win_http19000.err"), "a", encoding="utf-8")
-        _popen_hidden([py, "-m", "http.server", str(HTTP_PORT), "--bind", "127.0.0.1", "--directory", WS],
-                      stdout=fout, stderr=ferr)
+        fout = open(os.path.join(LOGS, "http%d.log" % HTTP_PORT), "a", encoding="utf-8")
+        ferr = open(os.path.join(LOGS, "http%d.err" % HTTP_PORT), "a", encoding="utf-8")
+        kw = _hidden_kwargs()
+        if not IS_WIN:
+            kw["start_new_session"] = True
+        _popen_hidden([py, "-m", "http.server", str(HTTP_PORT), "--bind", "127.0.0.1",
+                       "--directory", WS], stdout=fout, stderr=ferr, **kw)
         time.sleep(2)
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:%d/health" % UPLOAD_PORT, timeout=3) as r:
-            r.read(16)
-    except Exception:
-        say("запускаю приёмник загрузок 19002…")
+    # Upload receiver (training voice.zip) into <voice>/voices_incoming.
+    if not _url_ok("http://127.0.0.1:%d/health" % UPLOAD_PORT):
+        say("запускаю приёмник загрузок %d…" % UPLOAD_PORT)
         py = sys.executable
         os.makedirs(LOGS, exist_ok=True)
-        fout = open(os.path.join(LOGS, "win_upload19002.log"), "a", encoding="utf-8")
-        ferr = open(os.path.join(LOGS, "win_upload19002.err"), "a", encoding="utf-8")
+        fout = open(os.path.join(LOGS, "upload%d.log" % UPLOAD_PORT), "a", encoding="utf-8")
+        ferr = open(os.path.join(LOGS, "upload%d.err" % UPLOAD_PORT), "a", encoding="utf-8")
+        kw = _hidden_kwargs()
+        if not IS_WIN:
+            kw["start_new_session"] = True
         _popen_hidden([py, os.path.join(HERE, "rvc_upload_server.py"), "--port", str(UPLOAD_PORT),
                        "--dir", os.path.join(HERE, "voices_incoming")],
-                      stdout=fout, stderr=ferr)
+                      stdout=fout, stderr=ferr, **kw)
         time.sleep(1.5)
-    return ok
+    return True
+
+
+def vox_models_ready() -> tuple[bool, list[str]]:
+    """(ok, missing) for the local base RVC models (contentvec/rmvpe/mel_basis)."""
+    missing = [f for f in BASE_MODEL_FILES
+               if not (os.path.isfile(os.path.join(MODELS_DIR, f))
+                       and os.path.getsize(os.path.join(MODELS_DIR, f)) > 1000)]
+    return (not missing), missing
+
+
+def boot_voice(voice_id: str = "") -> str:
+    """Resolve the voice id used for a bring-up (no hardcoded user voice).
+
+    Priority: explicit `voice_id` (must exist locally) -> env RVC_BOOT_VOICE ->
+    registry default (voices.json) -> first valid voice.  Returns "" when the
+    library is empty; callers must then show a clear error.
+    """
+    reg = {}
+    try:
+        with open(os.path.join(VOICES_DIR, "voices.json"), encoding="utf-8") as f:
+            reg = json.load(f)
+        if not isinstance(reg, dict):
+            reg = {}
+    except Exception:  # noqa: BLE001
+        reg = {}
+    valid = []
+    try:
+        for name in sorted(os.listdir(VOICES_DIR)):
+            d = os.path.join(VOICES_DIR, name)
+            if os.path.isdir(d) and os.path.isfile(os.path.join(d, "voice.onnx")) \
+                    and os.path.isfile(os.path.join(d, "index.npy")):
+                valid.append(name)
+    except OSError:
+        valid = []
+    reg_ids = {v.get("id") for v in (reg.get("voices") or []) if isinstance(v, dict)}
+    valid = [v for v in valid if v in reg_ids] or valid
+    for cand in (voice_id, os.environ.get("RVC_BOOT_VOICE", ""), reg.get("default", "")):
+        cand = (cand or "").strip()
+        if cand and cand in valid:
+            return cand
+    return valid[0] if valid else ""
+
+
+def ensure_voice_ready(voice_id: str = "", log=None) -> tuple[str, str]:
+    """Validate local models + voice before a bring-up. Returns (voice, error)."""
+    def say(m):
+        if log:
+            log(m)
+
+    ok_models, missing = vox_models_ready()
+    if not ok_models:
+        return "", ("не установлены базовые модели RVC (%s). Скачайте их во вкладке «Установка»."
+                    % ", ".join(missing))
+    vid = boot_voice(voice_id)
+    if not vid:
+        return "", "нет голосов: установите во вкладке Установка"
+    say("голос для Colab: %s" % vid)
+    return vid, ""
 
 
 def vm_has_pack(n: int) -> bool:
-    return vm_file_size(n, "/content/cloud-pack/voice/voice.onnx") > 10_000_000
+    """True when base models are already on the runtime."""
+    return all(vm_file_size(n, "/content/cloud-pack/voice/" + f) > 1000 for f in BASE_MODEL_FILES)
 
 
 def wait_cloud_health(timeout: float = 120.0, port: int = CLOUD_PORT) -> dict | None:
@@ -861,6 +1293,14 @@ def bringup(account_hint: int = 0, voice_id: str = "", log=None, best_effort: bo
             return bool(should_stop and should_stop())
         except Exception:  # noqa: BLE001
             return False
+
+    # Generic voice resolution: never a hardcoded user voice.  The boot voice
+    # is the registry default (voices.json) / RVC_BOOT_VOICE / first valid one.
+    vid, verr = ensure_voice_ready(voice_id, log=say)
+    if verr:
+        say("[!] " + verr)
+        return {"ok": False, "error": verr, "account": 0, "url": "", "stage": "local"}
+    voice_id = vid
 
     ensure_file_servers(log=say)
     order = account_order(exclude)
@@ -1146,32 +1586,11 @@ def _push_runtime(n: int, voice_id: str, log=None) -> bool:
             say("НЕ загружены на рантайм: %s" % ", ".join(os.path.basename(m[0]) for m in miss))
             return False
 
-    # pull the voice pack (389 MB) from this PC over the reverse tunnel if absent
-    if vm_has_pack(n):
-        say("пакет голосов уже распакован на рантайме")
-        return True
-    sz = vm_file_size(n, "/content/RVC-Voice-Cloud-Pack.zip")
-    if sz == PACK_SIZE:
-        say("пакет уже скачан на рантайм")
-        return True
-    say("рантайм скачивает пакет голосов с ПК через туннель (~30–90 с)…")
-    vm_exec(n, (
-        "import subprocess, os\n"
-        "subprocess.Popen(['bash','-lc','rm -f /content/RVC-Voice-Cloud-Pack.zip /content/.pack_dl.log; "
-        "nohup curl -sS -f -m 900 -o /content/RVC-Voice-Cloud-Pack.zip "
-        "http://127.0.0.1:%d/RVC-Voice-Cloud-Pack.zip > /content/.pack_dl.log 2>&1 &'], "
-        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-        "print('DL_STARTED')\n" % HTTP_PORT
-    ), timeout=60, retries=2)
-    t0 = time.time()
-    while time.time() - t0 < 420:
-        time.sleep(6)
-        sz = vm_file_size(n, "/content/RVC-Voice-Cloud-Pack.zip")
-        if sz == PACK_SIZE:
-            say("пакет скачан (%d байт)" % sz)
-            return True
-    say("пакет не скачался за 7 мин (получено %d из %d)" % (sz, PACK_SIZE))
-    return False
+    # Base models + voice files are pulled directly by colab_bootstrap.py from
+    # this PC's static server (19000) over the reverse SSH forward.  Nothing
+    # large is pushed through colab exec and no voice-pack zip is required.
+    say("скрипты на рантайме; базовые модели и голос бутстрап скачает с ПК (19000)")
+    return True
 
 
 def _bootstrap(n: int, voice_id: str, log=None) -> bool:
@@ -1180,11 +1599,11 @@ def _bootstrap(n: int, voice_id: str, log=None) -> bool:
         if log:
             log(m)
 
-    say("бутстрап: распаковка пакета, зависимости, запуск сервера…")
+    say("бутстрап: установка зависимостей, загрузка моделей/голоса с ПК, запуск сервера…")
     code = (
         "import os, runpy\n"
         "os.environ['RVC_BOOT_VOICE'] = %s\n"
-        "runpy.run_path('/content/colab_bootstrap.py', run_name='__main__')\n" % json.dumps(voice_id or "rvc_voice")
+        "runpy.run_path('/content/colab_bootstrap.py', run_name='__main__')\n" % json.dumps(voice_id)
     )
     last = ""
     for attempt in range(1, 4):
@@ -1198,7 +1617,8 @@ def _bootstrap(n: int, voice_id: str, log=None) -> bool:
         if vm_health(CLOUD_PORT):
             say("бутстрап: ответ потерян, но сервер отвечает на /health")
             return True
-        if "NO GPU" in last or "server not ready" in last or "zip size mismatch" in last:
+        if "NO GPU" in last or "server not ready" in last or "zip size mismatch" in last \
+                or "base models missing" in last or "voice files missing" in last:
             break  # deterministic failure, retrying the same thing will not help
         say("бутстрап: пустой/сетевой ответ (попытка %d/3), повтор" % attempt)
         time.sleep(4)
@@ -1217,8 +1637,8 @@ def switch_voice(n: int, voice_id: str, log=None) -> bool:
     say("синхронизирую голос '%s' на Colab…" % voice_id)
     # sizes of local files (only those that exist)
     files = {}
-    vdir = os.path.join(HERE, "voices", voice_id)
-    for fn in ("voice.onnx", "index.npy", "rvc.json", "meta.json", "reference.wav"):
+    vdir = os.path.join(VOICES_DIR, voice_id)
+    for fn in VOICE_FILES:
         p = os.path.join(vdir, fn)
         if os.path.isfile(p):
             files[fn] = os.path.getsize(p)
@@ -1226,12 +1646,12 @@ def switch_voice(n: int, voice_id: str, log=None) -> bool:
         say("локально нет голоса '%s'" % voice_id)
         return False
     script = (
-        "import json, os, urllib.request\n"
+        "import json, os, urllib.parse, urllib.request\n"
         "vid = %s\n"
         "files = %s\n"
         "d = '/content/voices/' + vid\n"
         "os.makedirs(d, exist_ok=True)\n"
-        "base = 'http://127.0.0.1:%d/rvc-cloud/voices/' + vid + '/'\n"
+        "base = 'http://127.0.0.1:%d/voice/voices/' + urllib.parse.quote(vid) + '/'\n"
         "for fn, want in files.items():\n"
         "    dst = os.path.join(d, fn)\n"
         "    if os.path.isfile(dst) and os.path.getsize(dst) == want:\n"
@@ -1288,13 +1708,13 @@ def _push_train_files(n: int, with_setup: bool, log=None) -> bool:
             log(m)
 
     items = [
-        ("rvc-cloud/train/train_common.py", "/content/train/train_common.py"),
-        ("rvc-cloud/train/train_runner.py", "/content/train/train_runner.py"),
+        ("voice/train/train_common.py", "/content/train/train_common.py"),
+        ("voice/train/train_runner.py", "/content/train/train_runner.py"),
     ]
     if with_setup:
-        items.append(("rvc-cloud/train/train_setup.py", "/content/train/train_setup.py"))
+        items.append(("voice/train/train_setup.py", "/content/train/train_setup.py"))
         for fn in ("mimicore_train.py", "onnx_export.py", "applio_patches.py"):
-            items.append(("rvc-cloud/train/" + fn, "/content/train/tools/" + fn))
+            items.append(("voice/train/" + fn, "/content/train/tools/" + fn))
     for rel, dst in items:
         pull_from_pc(n, rel, dst, log=say)
     # verification (authoritative)
@@ -1418,8 +1838,8 @@ def train_start(n: int, job_id: str, voice_id: str, run_name: str, voice_name: s
     argv = {
         "job": job_id, "voice": voice_id, "name": run_name, "vname": voice_name,
         "epochs": int(epochs), "batch": int(batch),
-        "manifest": "http://127.0.0.1:%d/rvc-cloud/train_jobs/%s/dataset_manifest.json" % (HTTP_PORT, job_id),
-        "data": "http://127.0.0.1:%d/rvc-cloud/train_jobs/%s/dataset" % (HTTP_PORT, job_id),
+        "manifest": "http://127.0.0.1:%d/voice/train_jobs/%s/dataset_manifest.json" % (HTTP_PORT, job_id),
+        "data": "http://127.0.0.1:%d/voice/train_jobs/%s/dataset" % (HTTP_PORT, job_id),
         "upload": "http://127.0.0.1:%d/upload" % UPLOAD_PORT,
     }
     out = vm_exec(n, (
@@ -1611,7 +2031,7 @@ def train_upload(n: int, job_id: str, voice_id: str, log=None) -> tuple[bool, st
 class Wc:
     """Namespace facade over this module for callers that expect `wc.Wc.*`.
 
-    `RVC_Launcher.py` / `train_manager.py` normally do `import wincolab as wc`
+    `voice_tab.py` / `train_manager.py` normally do `import colab_runtime as wc`
     and call module functions directly (wc.bringup, wc.vm_health, ...), which
     keeps working; Wc simply exposes the same functions as attributes for any
     code path that expects an object.
@@ -1628,6 +2048,7 @@ class Wc:
     account_dir = staticmethod(account_dir)
     account_env = staticmethod(account_env)
     find_colab = staticmethod(find_colab)
+    find_ssh = staticmethod(find_ssh)
     run_colab = staticmethod(run_colab)
     list_accounts = staticmethod(list_accounts)
     account_numbers = staticmethod(account_numbers)
@@ -1640,6 +2061,7 @@ class Wc:
     session_status = staticmethod(session_status)
     stop_session = staticmethod(stop_session)
     ensure_t4 = staticmethod(ensure_t4)
+    ensure_ssh_key = staticmethod(ensure_ssh_key)
 
     # tunnel
     tunnel_listening = staticmethod(tunnel_listening)
@@ -1662,6 +2084,9 @@ class Wc:
     # bring-up / voices
     bringup = staticmethod(bringup)
     switch_voice = staticmethod(switch_voice)
+    boot_voice = staticmethod(boot_voice)
+    ensure_voice_ready = staticmethod(ensure_voice_ready)
+    vox_models_ready = staticmethod(vox_models_ready)
 
     # training transport
     train_setup = staticmethod(train_setup)
@@ -1674,9 +2099,10 @@ class Wc:
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="Native Windows Colab helpers")
+    ap = argparse.ArgumentParser(description="VirtualLive Colab helpers (windows/macos/linux)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("which")
+    sub.add_parser("check", help="diagnose accounts/colab/ssh/models/voice (no network)")
     sub.add_parser("tunnel")
     sub.add_parser("down")
     p = sub.add_parser("exec")
@@ -1691,6 +2117,26 @@ if __name__ == "__main__":
     if a.cmd == "which":
         print(json.dumps(list_accounts(), ensure_ascii=False, indent=2))
         print("active:", active_account(), "order:", account_order(0))
+    elif a.cmd == "check":
+        ok_models, missing = vox_models_ready()
+        print(json.dumps({
+            "accounts_dir": ACCOUNTS,
+            "accounts": list_accounts(),
+            "active_account": active_account(),
+            "colab": find_colab(),
+            "colab_cmd": colab_command(),
+            "ssh": find_ssh(),
+            "ssh_key": os.path.isfile(SSH_KEY),
+            "voices_dir": VOICES_DIR,
+            "boot_voice": boot_voice(),
+            "voices": sorted(
+                n for n in (os.listdir(VOICES_DIR) if os.path.isdir(VOICES_DIR) else [])
+                if os.path.isfile(os.path.join(VOICES_DIR, n, "voice.onnx"))
+            ),
+            "models_dir": MODELS_DIR,
+            "models_ready": ok_models,
+            "models_missing": missing,
+        }, ensure_ascii=False, indent=2))
     elif a.cmd == "tunnel":
         n = active_account() or (account_order(0) or [0])[0]
         print("tunnel:", ensure_tunnel(n, CLOUD_PORT, SESSION, log=print))

@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Local Windows client: microphone -> RVC cloud server (Colab T4) -> VB-Cable.
+"""Local streaming client (Windows/macOS/Linux): microphone -> RVC server -> virtual cable.
 
 The heavy RVC v2 model runs on the server (`server_streaming.py`); this process
 only captures the mic at 48 kHz, batches it into blocks, sends
 (context + block) @16 kHz over HTTP, and plays the returned 48 kHz audio into
-`CABLE Input (VB-Audio Virtual Cable)` (or --monitor speakers).
+the platform virtual cable: `CABLE Input (VB-Audio Virtual Cable)` on Windows,
+`BlackHole 2ch` on macOS, `VirtualLive_Cable` on Linux (or --monitor speakers).
 
 Streaming protocol (must match server_streaming.py):
   GET  /health  -> layout: ctx_samples, block_samples, fade_samples, sr_in, sr_out
@@ -18,10 +19,14 @@ sent again with every request, so a reconnect only needs fresh context.
 
 Typical usage:
   python client_rvc.py --list-devices
-  python client_rvc.py --url https://xxxx.trycloudflare.com
-  python client_rvc.py --url https://xxxx.trycloudflare.com --monitor
-  python client_rvc.py --url ... --in-dev "Микрофон (3- USB PnP Audio Device)" \
-      --out-dev "CABLE Input (VB-Audio Virtual Cable)" --target-buffer 0.8
+  python client_rvc.py --url http://127.0.0.1:8788
+  python client_rvc.py --url http://127.0.0.1:8788 --monitor
+  python client_rvc.py --url ... --in-dev "USB PnP Audio Device" \
+      --out-dev "CABLE Input (VB-Audio Virtual Cable)@MME" --target-buffer 0.8
+
+Device specs: on Windows `<name>@<API>` (e.g. `@MME`, `@WASAPI`) selects a host
+API; on macOS/Linux a plain device name (or index) is used.  The launcher passes
+the names explicitly through RVC_IN_DEV / RVC_OUT_DEV.
 
 Env fallbacks: RVC_URL, RVC_IN_DEV, RVC_OUT_DEV.
 """
@@ -38,6 +43,15 @@ import numpy as np
 import sounddevice as sd
 from scipy.signal import resample_poly
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+try:
+    import device_util
+except Exception:  # noqa: BLE001
+    device_util = None  # type: ignore[assignment]
+
 # The launcher reads our stdout as UTF-8; make sure Cyrillic device names survive
 # even when stdout is a pipe (Windows would otherwise use cp1251).
 try:
@@ -49,6 +63,37 @@ except Exception:  # noqa: BLE001
 SR_IN = 48000          # mic / cable rate
 SR_NET = 16000         # model input rate
 MAX_BLOCK = 2.0
+IS_WIN = os.name == "nt"
+
+
+def _default_out_dev() -> str:
+    """Default output device: the platform virtual cable (or RVC_OUT_DEV)."""
+    env = os.environ.get("RVC_OUT_DEV", "").strip()
+    if env:
+        return env
+    if device_util is not None:
+        try:
+            return device_util.default_out_spec()
+        except Exception:  # noqa: BLE001
+            pass
+    return "CABLE Input (VB-Audio Virtual Cable)" if IS_WIN else (
+        "BlackHole 2ch" if sys.platform == "darwin" else "VirtualLive_Cable")
+
+
+def _default_in_dev() -> str:
+    """Default input device: RVC_IN_DEV, else the OS default input (or a Windows MME hint)."""
+    env = os.environ.get("RVC_IN_DEV", "").strip()
+    if env:
+        return env
+    if device_util is not None:
+        try:
+            spec = device_util.default_mic_spec()
+            if spec:
+                return spec
+        except Exception:  # noqa: BLE001
+            pass
+    return "Микрофон (3- USB PnP Audio Device)@MME" if IS_WIN else ""
+
 
 # --------------------------------------------------------------------------- #
 # device helpers
@@ -69,18 +114,28 @@ def list_devices() -> None:
             a.get("default_output_device")))
 
 
-def resolve_device(dev):
+def resolve_device(dev, kind: str | None = None):
     """Name substring / index / None -> (PortAudio index, display name).
 
-    A `name@API` suffix selects a specific Windows audio API, e.g.
+    Windows: a `name@API` suffix selects a specific audio API, e.g.
     "Микрофон (3- USB PnP Audio Device)@MME". On some USB audio drivers only
-    the MME path returns real capture data (WASAPI shared capture can be silent).
+    the MME path returns real capture data (WASAPI shared capture can be silent);
+    WASAPI is preferred on ties when no API is given.
+    macOS/Linux: the spec is a plain device name (or index); matching is by
+    exact name, then substring, with the OS default / virtual cable preferred.
     """
+    if device_util is not None:
+        try:
+            return device_util.resolve(dev, kind or "input")
+        except Exception:  # noqa: BLE001
+            pass
     if dev is None:
         return None, "(default)"
     if isinstance(dev, int):
         return dev, sd.query_devices(dev)["name"]
     s = str(dev).strip()
+    if not s:
+        return None, "(default)"
     if s.isdigit():
         i = int(s)
         return i, sd.query_devices(i)["name"]
@@ -213,10 +268,10 @@ class RVCClient:
         # default output device as well, keeping CABLE Input for the game)
         self.monitor_thru = bool(args.monitor_thru)
         self.monitor_gain = float(args.monitor_gain)
-        # input conditioning: this headset mic is very quiet (-49 dBFS speech in
-        # Mimicore's calibration), picks up 50/150 Hz mains hum and fan noise.
-        # Chain: high-pass hum -> speech-band energy -> adaptive noise-floor gate
-        # (true silence when nobody talks) -> auto-gain speech only.
+        # input conditioning: typical headset mics are quiet (-49 dBFS speech in
+        # the reference calibration) and pick up 50/150 Hz mains hum and fan
+        # noise.  Chain: high-pass hum -> speech-band energy -> adaptive
+        # noise-floor gate (true silence when nobody talks) -> auto-gain speech.
         # Sensitivity presets: low = least sensitive (fewest false triggers),
         # medium = balanced default, high = catches very quiet speech.
         self.in_hp = float(getattr(args, "in_hp", 120.0))
@@ -625,9 +680,9 @@ class RVCClient:
     # ---------------- main ----------------
     def run(self) -> int:
         self.connect()
-        in_idx, in_name = resolve_device(self.in_dev)
+        in_idx, in_name = resolve_device(self.in_dev, "input")
         out_dev = None if self.monitor else self.out_dev
-        out_idx, out_name = resolve_device(out_dev)
+        out_idx, out_name = resolve_device(out_dev, "output")
         print("[client] input : %s" % in_name, flush=True)
         print("[client] output: %s%s" % (out_name, " (monitor)" if self.monitor else ""), flush=True)
         print("[client] target buffer %.2fs, block %.2fs, ctx %.2fs, fade %.2fs" %
@@ -702,10 +757,10 @@ class RVCClient:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Mic -> RVC cloud server -> VB-Cable (48 kHz)")
-    ap.add_argument("--url", default=os.environ.get("RVC_URL", ""), help="https://xxx.trycloudflare.com or http://host:8765")
-    ap.add_argument("--in-dev", default=os.environ.get("RVC_IN_DEV", "Микрофон (3- USB PnP Audio Device)"))
-    ap.add_argument("--out-dev", default=os.environ.get("RVC_OUT_DEV", "CABLE Input (VB-Audio Virtual Cable)"))
+    ap = argparse.ArgumentParser(description="Mic -> RVC server -> virtual cable (48 kHz)")
+    ap.add_argument("--url", default=os.environ.get("RVC_URL", ""), help="http://127.0.0.1:8788 or http://host:8765")
+    ap.add_argument("--in-dev", default=_default_in_dev())
+    ap.add_argument("--out-dev", default=_default_out_dev())
     ap.add_argument("--monitor", action="store_true", help="play to default speakers instead of the virtual cable")
     ap.add_argument("--monitor-thru", action="store_true",
                     help="also play the converted voice to the default output (hear yourself) while keeping CABLE Input")

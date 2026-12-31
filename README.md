@@ -1,0 +1,615 @@
+# VirtualLive
+
+**Real-time voice changer + face swap in one desktop app.**
+
+VirtualLive brings together two tools in a single window: an **RVC v2 voice
+changer** (running on your own free Google Colab T4 or locally on your
+GPU/CPU) and **face swap** for photos, videos and webcam (InsightFace
+inswapper + DLC-style blending). Both engines can share **one Colab T4 and one
+SSH tunnel**, or run completely locally without sending audio/video to the
+cloud.
+
+> **Language:** English (this file) · Русский: [README_RU.md](README_RU.md)
+
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/AkitaFI/VirtualLive)](https://github.com/AkitaFI/VirtualLive/releases)
+
+---
+
+## Contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+  - [Windows](#windows)
+  - [macOS](#macos)
+  - [Linux](#linux)
+- [First run: the Install tab](#first-run-the-install-tab)
+- [Usage](#usage)
+  - [Voice](#voice)
+  - [Face swap](#face-swap)
+  - [Training your own voice](#training-your-own-voice)
+- [Colab accounts and automatic reconnection](#colab-accounts-and-automatic-reconnection)
+- [Privacy and security](#privacy-and-security)
+- [Platform status and honest limitations](#platform-status-and-honest-limitations)
+- [Building from source](#building-from-source)
+- [Troubleshooting](#troubleshooting)
+- [License and third parties](#license-and-third-parties)
+
+---
+
+## Features
+
+**Voice (RVC v2, ONNX)**
+
+- Real-time voice conversion: microphone → RVC server → virtual audio cable →
+  games/Discord/streams hear your new voice.
+- Two modes: **Colab T4** (free Google GPU, your own account) or **local**
+  (this PC's GPU via DirectML/CUDA/CoreML, or CPU).
+- Low-latency streaming Rust client (`rvc-client`); Python client as fallback.
+- Voices: demo voice from the release, `.zip`/folder import (RVC/Mimicore
+  export), direct-URL download.
+- Train your own voice on a Colab T4 (recordings → dataset → training →
+  automatic import of the finished voice).
+- Auto-recovery: if the Colab T4 goes idle or the tunnel drops (not because
+  you pressed Stop), the app brings up a new T4 and restarts the client on its
+  own — see [automatic reconnection](#colab-accounts-and-automatic-reconnection).
+
+**Face swap (InsightFace inswapper_128, ONNX)**
+
+- Photos, videos and webcam in real time.
+- "Deep-Live-Cam look": soft DLC mask, optional forehead and mouth masks
+  ("keep my mouth"), Poisson blending, opacity, sharpness, colour matching
+  (LAB), frame interpolation for smoothness, optional GFPGAN-1024 face
+  enhancement.
+- Multi-face detection and swap, source-face picker, detection accuracy.
+- Output: files in `faceswap/outputs`, preview window and/or a virtual camera
+  (OBS Virtual Camera; on Linux OBS/v4l2loopback, best effort).
+- Two backends: **shared Colab T4** (the same T4 as the voice changer — one
+  session for both) or **local** (DirectML/CUDA/CoreML/CPU).
+
+**Unified shell and setup**
+
+- Dark UI with three tabs: **Voice** (Голос), **Face swap** (Замена лиц),
+  **Install** (Установка).
+- The Install tab checks the environment and installs drivers, models, voices
+  and Colab accounts — everything is downloaded with one click, no manual
+  archives.
+- Virtual cable: VB-Cable (Windows), BlackHole 2ch (macOS), a PipeWire/
+  PulseAudio null-sink named `VirtualLive_Cable` (Linux).
+- Portable layout: the app and all of its data live in a single folder
+  (Windows: `%LOCALAPPDATA%\Programs\VirtualLive`; macOS:
+  `~/Applications/VirtualLive.app`; Linux: `~/.local/share/VirtualLive`).
+
+---
+
+## How it works
+
+```
+┌──────────────────────── VirtualLive (your PC) ─────────────────────────┐
+│  Voice tab                 Face swap tab              Install tab      │
+│  mic → RVC client          photo / video / webcam     drivers, models, │
+│        │                   (InsightFace inswapper)    voices, Colab    │
+│        ▼                                                               │
+│  virtual cable ◄──────── audio/video ──────── game, Discord, OBS, stream│
+└───────────────┬────────────────────────────────────────────────────────┘
+                │  SSH tunnel (colab-cli)
+                ▼
+┌──────────────────────── Google Colab T4 (free) ───────────────────────┐
+│  server_streaming.py :8765 — RVC v2 (contentvec + rmvpe + voice.onnx)  │
+│  fs_service.py       :8766 — face swap (inswapper + buffalo_l)         │
+│  one T4 and one tunnel for both engines ("Colab T4" / "Auto" mode)     │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Colab T4** — Google's free cloud GPU. You need **your own** Google account
+  with Colab access; sign-in happens in the browser through `colab-cli`, and
+  the token is stored only on your computer (inside the account profile).
+- **Local** — the same ONNX models run on your PC. Voice runs through a local
+  server (port 8767); face swap runs in the local engine. On Windows the voice
+  server uses `onnxruntime-directml` (any DX12 GPU); CUDA is also possible on
+  Linux/Windows, and CoreML/CPU on macOS. CPU works but adds latency.
+- **Auto** — if the T4 is unavailable (no free T4 / 503), the app falls back
+  to the local server when one is available.
+
+---
+
+## Requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| OS | Windows 10/11 x64 · macOS 12+ (arm64 or x64) · Linux x86_64 (glibc ≥ 2.28: Ubuntu 22.04+, Debian 12+, Fedora 38+) | Windows 11 / macOS 14+ / Ubuntu 24.04 |
+| RAM | 8 GB | 16 GB |
+| Disk | ~3 GB (app + runtime) + ~1.5 GB (models) + voices | 5 GB free |
+| GPU | optional (Colab T4 or CPU) | NVIDIA GTX 1060+ / any DX12 GPU for local mode |
+| Account | A Google account with Google Colab access | — |
+| Network | Internet for Colab and model/voice downloads | 10 Mbit/s+ |
+| Other | OpenSSH client (`ssh`/`ssh-keygen`), audio output, microphone | webcam for live face swap |
+
+> **Important:** voice mode needs a **virtual audio cable** (VB-Cable /
+> BlackHole / PipeWire null-sink) so games or Discord can select the converted
+> voice as a microphone. The Windows installer offers to install VB-Cable;
+> macOS and Linux configure the cable through the Install tab → Drivers (on
+> Linux also via `install.sh`).
+
+Models and voices are **not** bundled in the installer or in the repository —
+they are downloaded from the Install tab:
+
+| Item | Where | Size |
+|---|---|---|
+| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.0.0`, `vl-base-models.zip` | ~262 MB |
+| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.0.0`, `voice-demo.zip` | ~127 MB |
+| Face-swap models: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (optional) | HuggingFace / GitHub InsightFace (links in the app) | ~554 + ~289 + ~366 MB |
+| VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (official site) | ~1.3 MB |
+| BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (official site) | ~100 KB |
+
+---
+
+## Installation
+
+Releases: **https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0**
+
+### Windows
+
+1. Download **`VirtualLive-Setup-1.0.0.exe`** and run it.
+2. The installer puts the app into `%LOCALAPPDATA%\Programs\VirtualLive`
+   (no admin rights are needed for the app itself; you can choose another
+   folder).
+3. On the tasks page keep checked:
+   - "Create a desktop shortcut";
+   - "Install the VB-Cable driver (recommended)".
+4. If VB-Cable is **not installed yet**, the installer downloads the official
+   package from vb-audio.com and runs the author's own setup (Windows will ask
+   for UAC confirmation). After the driver is installed you will be asked to
+   **reboot** (recommended; `shutdown /r /t 10`). If you choose No, the cable
+   will start working after your next reboot.
+5. If VB-Cable is **already installed** (detected via the registry key
+   `HKLM\SOFTWARE\VB-Audio\VBCABLE` or the file
+   `C:\Program Files\VB\CABLE\VBCABLE_Setup_x64.exe`), the installer leaves it
+   untouched, downloads nothing and does not offer a reboot.
+6. VirtualLive starts after setup (or launch the **VirtualLive** shortcut).
+
+> **VB-Cable is not bundled.** The author's license (Vincent Burel,
+> vb-audio.com) forbids integrating the package into another installation
+> procedure, so VirtualLive always downloads the official package from the
+> author's site. VB-Cable is donationware — if it helps you, please support
+> the author at vb-audio.com. You can also install the driver later:
+> Install tab → Drivers → "Install VB-Cable" (same official package).
+
+**Silent install (automation):**
+`VirtualLive-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
+Without the `vbcable` task the driver is not touched; with it, it is installed
+only if not already present.
+
+### macOS
+
+1. Download **`VirtualLive-1.0.0-macos-arm64.dmg`** (Apple Silicon) or
+   **`VirtualLive-1.0.0-macos-x64.dmg`** (Intel Mac).
+2. Open the `.dmg` and run **"Установить VirtualLive.command"** (or drag
+   `VirtualLive.app` into `~/Applications`). The script copies the app to
+   `~/Applications/VirtualLive.app`, adds a Desktop shortcut and offers to
+   launch it.
+3. On first launch macOS may warn that the app is from an unidentified
+   developer (the build is not notarized): **right-click → Open → Open**
+   (once).
+4. The virtual cable **BlackHole 2ch** is installed from the app:
+   **Install → Drivers → "Install BlackHole"**. The app downloads the official
+   `BlackHole2ch-0.7.1.pkg` from existential.audio and runs the installer with
+   administrator rights (your password is required). BlackHole is not bundled.
+   After that choose **BlackHole 2ch** as the voice output device in
+   VirtualLive and as the microphone in your game/Discord.
+5. If you prefer a zip: `VirtualLive-1.0.0-macos-<arch>.zip` contains
+   `VirtualLive.app` and the same `Установить VirtualLive.command`.
+
+> macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized. That
+> is expected for an open-source project without an Apple Developer ID; see
+> step 3.
+
+### Linux
+
+The main format is **`VirtualLive-1.0.0-linux-x64.tar.gz`**:
+
+```bash
+tar -xzf VirtualLive-1.0.0-linux-x64.tar.gz
+cd VirtualLive-1.0.0-linux-x64
+./VirtualLive/install.sh
+```
+
+`install.sh`:
+- copies the app into `~/.local/share/VirtualLive` (all data stays in a
+  writable user folder);
+- creates a menu entry (`~/.local/share/applications/virtuallive.desktop`) and
+  a Desktop shortcut;
+- configures the PipeWire/PulseAudio virtual cable `VirtualLive_Cable`
+  (skip with `--no-cable`, or install later from the Install tab);
+- launches VirtualLive.
+
+Options: `--no-cable`, `--no-launch`, `--dir DIR`. No root required.
+
+**Bonus — `.deb`** (`VirtualLive-1.0.0-linux-amd64.deb`):
+
+```bash
+sudo apt install ./VirtualLive-1.0.0-linux-amd64.deb
+virtuallive
+```
+
+The `.deb` installs the payload to `/opt/virtuallive`; the `/usr/bin/virtuallive`
+wrapper copies the app into `~/.local/share/VirtualLive` on first launch
+(because the app keeps all of its data under its own root) and runs it from
+there. `.deb` dependencies are listed in `control`; install `libasound2`,
+`libportaudio2`, `libgl1`, `xdg-utils`, `openssh-client` if needed.
+
+Linux requirements: x86_64, glibc ≥ 2.28, X11 or XWayland, PipeWire or
+PulseAudio, `ssh`/`ssh-keygen`, `xdg-utils`. For a virtual camera — OBS Studio
+(OBS Virtual Camera) or `v4l2loopback` (best effort).
+
+---
+
+## First run: the Install tab
+
+Open VirtualLive and go to the **Install** tab (Установка). Press
+**"Refresh"** — the app checks:
+
+- the virtual cable (VB-Cable / BlackHole / `VirtualLive_Cable`);
+- base voice models (`cloud-pack/voice`);
+- face-swap models (`faceswap/models`);
+- installed voices;
+- Colab accounts (count and token presence);
+- the SSH key (`~/.ssh/id_ed25519`, generated automatically);
+- Colab CLI (bundled in the runtime);
+- the bundled Python runtime.
+
+Then work through the cards:
+
+1. **Drivers.** "Install VB-Cable" (Windows) / "Install BlackHole" (macOS) /
+   "Create the VirtualLive_Cable cable" (Linux). On Windows a reboot is needed
+   after installing VB-Cable (the app offers it).
+2. **Models.**
+   - "Base voice models" (~262 MB) — `vl-base-models.zip` from the release;
+   - "Face-swap models" (~1.2 GB) — `inswapper_128.onnx`, `buffalo_l.zip` and
+     optionally `gfpgan-1024.onnx` (face enhancement);
+   - **"Download everything needed"** — does all of the above in one go.
+3. **Voices.** Download the demo voice from the catalog, import your own voice
+   from a `.zip`/folder, or download it from a direct URL. Voices can be
+   imported, deleted and trained (see below).
+4. **Colab accounts.** "Sign in with Google…" opens the browser; sign in with
+   **your own** Google account (Colab access required). You can add several
+   accounts — the app switches between them when one has no free T4. Accounts
+   are not part of the build.
+5. **About.** Version, GitHub link, license, app folders.
+
+Once models are installed and you are signed in to Colab, move to the Voice or
+Face swap tab.
+
+> All long operations run in the background with progress and cancel; errors
+> are shown as text in the tab log.
+
+---
+
+## Usage
+
+### Voice
+
+1. **Voice** tab. Pick a voice from the list (if empty, install the demo voice
+   or your own from the Install tab).
+2. Check the devices: **microphone** (your real mic) and **output** (the
+   virtual cable: `CABLE Input (VB-Audio Virtual Cable)` on Windows,
+   `BlackHole 2ch` on macOS, `VirtualLive_Cable` on Linux).
+3. Choose where to compute: **Auto** (Colab T4, local fallback when
+   unavailable), **Colab T4**, or **Local** (if you have a GPU/CPU). The mode
+   can also be set with `--local`, `--cloud`, `--autostart`, `--monitor`.
+4. Press **"▶ Start voice"**. The app brings up a T4 (or the local server),
+   bootstraps scripts, base models and the selected voice, and starts the
+   streaming client. Voice never starts by itself when the window opens.
+5. In your game/Discord/stream choose **microphone**:
+   - Windows: `CABLE Output (VB-Audio Virtual Cable)`;
+   - macOS: `BlackHole 2ch`;
+   - Linux: `VirtualLive_Cable` (Monitor).
+6. Tune to taste: pitch (semitones), feature index rate, gain/AGC, noise
+   suppression, gate; you can enable "hear myself" monitoring.
+7. **"■ Stop"** stops voice and it is **never** restarted automatically (see
+   the next section).
+
+Tip: local mode on Windows uses DirectML (`onnxruntime-directml`) — any DX12
+GPU works; on Linux/Windows with NVIDIA, CUDA may also be used, and on macOS
+CoreML/CPU. CPU works but has higher latency.
+
+### Face swap
+
+1. **Face swap** tab (Замена лиц).
+2. **Source face** ("Whose face to paste"): "Load face photo…" — pick a
+   front-facing, close-up, well-lit photo. The app detects the face and shows
+   a preview.
+3. Choose the target:
+   - **Photo** → "Choose photo…" → "Swap face on photo";
+   - **Video** → "Choose video…" → "Process video" (sound is preserved via
+     ffmpeg);
+   - **Webcam** → "Find cameras", pick a camera → "Start camera".
+4. **Compute where:** "Colab T4" (shared with the voice changer: one T4 and
+   one tunnel for both) or "Local" (nothing leaves your PC).
+5. **Deep-Live-Cam look settings:** soft DLC mask, forehead mask, "Keep my
+   mouth" (mouth mask), Poisson blend, opacity, sharpness, colour matching
+   (LAB), frame interpolation (smoothness), "Face enhancement" (GFPGAN-1024,
+   faster on Colab).
+6. Results are saved to `faceswap/outputs` ("Open output folder" button). For
+   live use, enable the virtual camera so games/streams see the result as a
+   webcam (OBS Virtual Camera required).
+
+Rough speed expectations (on a T4): photos — seconds; video — around ~10 fps;
+locally on a 4 GB GPU — noticeably slower. Exact numbers depend on clip length,
+face size and enabled enhancements.
+
+### Training your own voice
+
+1. Voice tab → **"Create voice"** (training).
+2. Collect recordings: from the microphone, from files, or from a folder
+   (WAV/FLAC/MP3/OGG/M4A…). Clean speech without music or echo; 5–15 minutes of
+   speech is a good base.
+3. Choose quality and epochs (60 ≈ 10–25 min, 150 ≈ 30–60 min, 250 ≈ 1–2 h;
+   depends on recording length) and start training.
+4. Training runs on a Colab T4 (Colab account required); when done, the
+   finished voice is imported into the voice library automatically and appears
+   in the voice list.
+
+---
+
+## Colab accounts and automatic reconnection
+
+- **Your account is yours.** VirtualLive does not contain or distribute
+  accounts, tokens or emails. Sign-in uses OAuth in the browser; each added
+  account has its own isolated profile (`voice/accounts/accountN`), so several
+  accounts do not interfere.
+- **The token is stored locally** in plaintext inside the account profile
+  (`keyring_pass.cfg`). This is a deliberate trade-off for simplicity and for
+  working without a system secret store; do not share the `voice/accounts`
+  folder with anyone (see [SECURITY.md](SECURITY.md)).
+- **Automatic reconnection (watchdog).** Colab stops T4 runtimes when idle
+  (usually after 10–30 minutes) or when limits are hit. While voice is running,
+  the app checks the server's `/health` and the state of the SSH tunnel and
+  client every **~15 seconds**. If **3 checks in a row** fail (the server or
+  tunnel is gone — not because you pressed Stop):
+  1. the current tunnel is closed and the account is marked as problematic
+     (temporarily excluded from selection);
+  2. the app tries the other accounts and brings up a **new T4** (or switches
+     to another account); in Auto mode a local server fallback is possible
+     when no T4 is available;
+  3. scripts, base models and the selected voice are re-uploaded to the new
+     T4;
+  4. the client is restarted — **without any user action**.
+  If the client exits unexpectedly it is restarted (up to 8 quick restarts;
+  the counter resets after a stable run).
+- **The Stop button is an order.** After a manual stop or window close, automatic
+  reconnection never happens.
+- **A T4 may be unavailable.** Free T4s are sometimes busy (Colab returns
+  503 / "no available backends"). The app says so honestly, retries, and may
+  switch to local mode (in Auto).
+- **Google Colab terms.** Using Colab is governed by Google's terms and free
+  tier limits. VirtualLive does not circumvent them: it only automates the
+  standard sign-in and launching of your own notebook/runtime through the
+  official `colab-cli`. Do not use accounts that are not yours.
+
+---
+
+## Privacy and security
+
+- The repository and builds contain **no** keys, tokens, passwords, email
+  addresses, user accounts, user voices, photos/videos, models or personal
+  paths.
+- There is no "your" voice `rvc_voice` in the repository: the demo voice
+  **Amelia** is a separate release asset (`voice-demo.zip`), and user voices
+  are created locally and never uploaded anywhere.
+- All user data (voices, accounts, models, cache, logs, settings) is stored
+  **in the app folder on your computer**: Windows —
+  `%LOCALAPPDATA%\Programs\VirtualLive`; macOS —
+  `~/Applications/VirtualLive.app/Contents/Resources/app`; Linux —
+  `~/.local/share/VirtualLive`.
+- Google OAuth tokens are stored locally in a plaintext keyring **without
+  encryption**. Protect your account/computer; if leaked, revoke access in
+  [your Google account settings](https://myaccount.google.com/permissions).
+- The app only talks to services it needs: Google Colab / Google OAuth, GitHub
+  Releases (models/voices), HuggingFace and GitHub InsightFace (face models),
+  vb-audio.com / existential.audio (drivers), and PyPI only while building the
+  runtime.
+- Local mode does not send audio/video to the cloud (apart from downloading
+  models).
+- Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
+---
+
+## Platform status and honest limitations
+
+We prefer to be straightforward:
+
+- **Windows 10/11 x64** — the primary and **locally tested** scenario:
+  installer, tabs, voice via Colab T4 and locally, face swap (photo/video/
+  webcam), VB-Cable.
+- **Linux x64** (Ubuntu 22.04, tar.gz and .deb) — built in CI and covered by a
+  basic smoke test (module and runtime imports, archive/package structure).
+  **Not tested on real hardware with PipeWire, a camera or Colab.** Rough edges
+  in the virtual camera and device capture are possible.
+- **macOS** (arm64 and x64) — `.app`/`.dmg` are built in CI (ad-hoc signed, not
+  notarized) and only pass a basic smoke test. **Not tested on real Macs with
+  BlackHole, a camera or Colab.** Gatekeeper may show a dialog on first launch
+  (see "Installation → macOS").
+- **Colab T4** is a free Google resource with limits and outages; T4
+  availability is not guaranteed and Google may change behaviour at any time.
+- **InsightFace models** (`inswapper_128.onnx`, `buffalo_l`, `gfpgan-1024.onnx`)
+  are distributed by InsightFace **for non-commercial research only**. By using
+  them you must comply with their license. VirtualLive does not redistribute
+  these models: the app downloads them from their original sources at your
+  action.
+- **Deep-Live-Cam (DLC)** is **AGPL-3.0**. VirtualLive **does not include** its
+  code: the "DLC look" is an independent implementation of similar algorithms
+  (masks, blending, interpolation). See [THIRD_PARTY.md](THIRD_PARTY.md).
+- **Virtual webcam** (`pyvirtualcam`, **GPL-2.0**) is an optional component;
+  on Windows it requires OBS Studio (OBS Virtual Camera), on Linux OBS or
+  v4l2loopback (best effort), on macOS OBS. Without it, face swap still works
+  for photos/videos and preview.
+- **VB-Cable / BlackHole are not bundled** and are downloaded from the
+  authors' official sites at your action (see above).
+- **Lawful use.** Voice and face replacement must be lawful: do not impersonate
+  others, do not use someone else's voice/face without consent, and follow
+  platform rules (games, Discord, streams) and local law. You are responsible
+  for how you use it.
+- **Builds are not signed** (Windows SmartScreen may warn; macOS is ad-hoc).
+  This is an open-source project without a paid code-signing certificate.
+
+---
+
+## Building from source
+
+Clone the repository and build the runtime and packages:
+
+```bash
+git clone https://github.com/AkitaFI/VirtualLive.git
+cd VirtualLive
+```
+
+**Windows** (PowerShell 7+; Rust/cargo and Inno Setup 6 required; the Python
+runtime is downloaded automatically — python-build-standalone 3.11.18):
+
+```powershell
+pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip deps + rvc-client.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.0.0.exe
+```
+
+`stage-runtime.ps1` installs dependencies in this order:
+`packaging/requirements/win.txt` → `colab.txt` (with `--ignore-requires-python`
+because `google-colab-cli 0.8.1` metadata requires Python ≥ 3.12 while the code
+runs on 3.11) → `insightface==2.2 --no-deps` → removes CPU `onnxruntime` and
+force-reinstalls `onnxruntime-directml==1.24.4`.
+`build.ps1` builds the launcher `packaging/launcher-rs` (Rust, `cargo build
+--release`), stages `dist\win\VirtualLive` and invokes `ISCC.exe`.
+
+**Linux:**
+
+```bash
+sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
+  libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
+  libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
+bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
+bash packaging/linux/build.sh --version 1.0.0 --outdir dist
+```
+
+**macOS** (Xcode Command Line Tools + Rust):
+
+```bash
+bash packaging/stage-runtime-unix.sh
+bash packaging/macos/build.sh --version 1.0.0 --outdir dist   # .app, .zip, .dmg
+```
+
+**CI:** `.github/workflows/release.yml` builds Windows, Linux and macOS
+(arm64 + x64) on `v*` tags or manually (`workflow_dispatch`) and attaches the
+artifacts to the release. The large assets `vl-base-models.zip` and
+`voice-demo.zip` are uploaded to the release separately and the workflow never
+touches them.
+
+**Running from source without packaging** (needs Python 3.11 with the
+dependencies from `packaging/requirements/*.txt`; for development you can use
+the already-built `runtime\python\python.exe`):
+
+```bash
+python app.py                 # normal start
+python app.py --tab install   # open the Install tab
+python app.py --local         # voice on the local GPU
+python app.py --cloud         # Colab T4 only
+python app.py --autostart     # start voice immediately
+```
+
+Repository layout and module contracts are described in
+[docs/DEV_SPEC.md](docs/DEV_SPEC.md) (Russian).
+
+---
+
+## Troubleshooting
+
+**"The game/Discord does not hear the converted voice"**
+Make sure the output in VirtualLive is `CABLE Input (VB-Audio Virtual Cable)` /
+`BlackHole 2ch` / `VirtualLive_Cable`, and the game microphone is
+`CABLE Output (VB-Audio Virtual Cable)` / `BlackHole 2ch` /
+`VirtualLive_Cable` (Monitor). On Windows, reboot after installing VB-Cable.
+Cable status: Install tab → Drivers.
+
+**"No free T4" / Colab 503**
+Free T4s are sometimes busy. Wait, add a second Google account, or switch to
+local mode (Voice tab → Local, or Auto). The watchdog retries and reconnects
+by itself if the T4 goes idle while running.
+
+**Voice stutters / high latency**
+Check your connection (for Colab), close heavy apps, increase the client
+buffer/target buffer, use a closer region if available, or use a local GPU.
+CPU latency is expected to be higher.
+
+**Face swap: "No face found"**
+Use a front-facing, close-up, well-lit photo without heavy tilt or glasses.
+Try another photo or raise the detection accuracy.
+
+**Webcam not found / virtual camera unavailable**
+Windows: install OBS Studio (OBS Virtual Camera) and check camera names; Linux:
+OBS Virtual Camera or v4l2loopback (best effort); macOS: OBS. For a regular
+(non-virtual) camera on Linux, make sure your user can access `/dev/video*`.
+
+**Windows: SmartScreen warns about the installer**
+The build is not signed with a certificate. Click "More info" → "Run anyway"
+(or verify the SHA-256 against `SHA256SUMS.txt` from the release).
+
+**macOS: "app is damaged" / "unidentified developer"**
+The build is ad-hoc signed and not notarized. Open it via right-click → Open →
+Open. If the app was copied to `~/Applications` manually and quarantine
+remains: `xattr -dr com.apple.quarantine ~/Applications/VirtualLive.app`.
+
+**Linux: the `VirtualLive_Cable` cable did not appear**
+Run `scripts/linux_virtual_cable.sh` (or Install tab → Drivers), then log out
+and back in or restart `pipewire`/`wireplumber`/`pipewire-pulse`
+(`systemctl --user restart pipewire pipewire-pulse wireplumber`). Check:
+`pactl list short sinks`.
+
+**"colab-cli not found" / Colab sign-in error**
+Make sure you use the bundled runtime (built by `stage-runtime*.ps1` /
+`stage-runtime-unix.sh`) and that you signed in via Install tab → Colab
+accounts. Sign-in needs a browser; the token is stored in the account profile.
+If problems persist, remove the problem account and sign in again.
+
+**Models fail to download / download interrupted**
+Retry the download (resume is supported), check free disk space and access to
+GitHub/HuggingFace. Manual install: `vl-base-models.zip` →
+`cloud-pack/voice/` (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`),
+`voice-demo.zip` → `voice/voices/` (import via the tab).
+
+**Where are the logs?**
+`logs/` (shell), `voice/logs/launcher.log` (voice), `faceswap/logs/` (face
+swap), `%LOCALAPPDATA%\Programs\VirtualLive\logs` on Windows. Windows installer
+log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
+
+---
+
+## License and third parties
+
+- **VirtualLive** is licensed under the **GNU General Public License v3.0**
+  ([LICENSE](LICENSE)). You may use, study, modify and redistribute the project
+  under GPL-3.0; derivative works must remain under GPL-3.0.
+- Third-party components, their licenses and links are listed in
+  [THIRD_PARTY.md](THIRD_PARTY.md). In short:
+  - InsightFace (code — MIT; **models — non-commercial research only**);
+  - RVC / ContentVec / RMVPE (MIT; models — see the original sources);
+  - FFmpeg (via `imageio-ffmpeg`, LGPL/GPL depending on the build);
+  - ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy/SciPy (BSD),
+    CustomTkinter (MIT/CC0), Pillow (MIT-CMU), pyvirtualcam (**GPL-2.0**),
+    sounddevice/soundfile (MIT/BSD), google-colab-cli (Apache-2.0);
+  - **Deep-Live-Cam (AGPL-3.0)** — an idea reference only, no code included;
+  - **VB-Cable** (donationware, not bundled), **BlackHole** (GPL-3.0, not
+    bundled), **PipeWire/PulseAudio** (MIT/LGPL, system components).
+- Models `contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`, `inswapper_128.onnx`,
+  `buffalo_l`, `gfpgan-1024.onnx`, as well as voices, are **not** part of the
+  repository or of the VirtualLive license; they are downloaded at your action
+  from their original sources (this project's GitHub Releases, HuggingFace,
+  GitHub InsightFace) and are governed by their own licenses.
+
+---
+
+**Links:** [Releases](https://github.com/AkitaFI/VirtualLive/releases) ·
+[Issues](https://github.com/AkitaFI/VirtualLive/issues) ·
+[Русский README](README_RU.md) · [Third parties](THIRD_PARTY.md) ·
+[Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) ·
+[Changelog](CHANGELOG.md)

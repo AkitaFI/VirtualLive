@@ -58,12 +58,24 @@ struct Args {
 impl Default for Args {
     fn default() -> Self {
         let env = |k: &str| std::env::var(k).ok();
+        // Platform defaults: the app always passes RVC_IN_DEV / RVC_OUT_DEV
+        // explicitly; these are only fallbacks for standalone runs.
+        let default_in = if cfg!(target_os = "windows") {
+            "Микрофон (3- USB PnP Audio Device)"
+        } else {
+            ""
+        };
+        let default_out = if cfg!(target_os = "windows") {
+            "CABLE Input (VB-Audio Virtual Cable)"
+        } else if cfg!(target_os = "macos") {
+            "BlackHole 2ch"
+        } else {
+            "VirtualLive_Cable"
+        };
         Self {
             url: env("RVC_URL").unwrap_or_default(),
-            in_dev: env("RVC_IN_DEV")
-                .unwrap_or_else(|| "Микрофон (3- USB PnP Audio Device)".into()),
-            out_dev: env("RVC_OUT_DEV")
-                .unwrap_or_else(|| "CABLE Input (VB-Audio Virtual Cable)".into()),
+            in_dev: env("RVC_IN_DEV").unwrap_or_else(|| default_in.into()),
+            out_dev: env("RVC_OUT_DEV").unwrap_or_else(|| default_out.into()),
             monitor_thru: env("RVC_MONITOR_THRU").map(|v| v == "1" || v == "true").unwrap_or(false),
             monitor_gain: env("RVC_MONITOR_GAIN").and_then(|v| v.parse().ok()).unwrap_or(0.8),
             gain: env("RVC_GAIN").and_then(|v| v.parse().ok()).unwrap_or(1.0),
@@ -219,6 +231,16 @@ fn list_devices() {
 
 fn find_device(host: &cpal::Host, spec: &str, input: bool) -> Result<Device, String> {
     let want = spec.split('@').next().unwrap_or(spec).trim().to_lowercase();
+    if want.is_empty() {
+        // Empty spec = the OS default input/output device.
+        return if input {
+            host.default_input_device()
+                .ok_or_else(|| "no default input device (use --list-devices)".to_string())
+        } else {
+            host.default_output_device()
+                .ok_or_else(|| "no default output device (use --list-devices)".to_string())
+        };
+    }
     let devs: Vec<Device> = host
         .devices()
         .map_err(|e| format!("enumerate devices: {e}"))?

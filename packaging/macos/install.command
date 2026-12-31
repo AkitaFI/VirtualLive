@@ -1,0 +1,64 @@
+#!/bin/bash
+# "Установить VirtualLive.command" — double-click inside the DMG / extracted zip.
+#
+# Copies VirtualLive.app into ~/Applications (writable per-user location, so the
+# app can keep voices, accounts, models and logs inside its own bundle), adds a
+# shortcut on the Desktop, and launches the app.
+#
+# BlackHole 2ch is NOT installed here: open VirtualLive → «Установка» (Install)
+# → «Драйверы» → «Установить BlackHole» (the official pkg is downloaded from
+# existential.audio and installed with administrator rights).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+APP_SRC="$HERE/VirtualLive.app"
+DEST_DIR="$HOME/Applications"
+DEST_APP="$DEST_DIR/VirtualLive.app"
+DESKTOP_DIR="$HOME/Desktop"
+
+if [ ! -d "$APP_SRC" ]; then
+    echo "Не найден VirtualLive.app рядом с этим скриптом." >&2
+    echo "VirtualLive.app not found next to this script." >&2
+    exit 1
+fi
+
+echo "==> Устанавливаю VirtualLive в $DEST_APP"
+mkdir -p "$DEST_DIR"
+# Stop a running copy so the bundle can be replaced.
+pkill -f "$DEST_APP/Contents/Resources/app/app.py" >/dev/null 2>&1 || true
+pkill -f "VirtualLive.app/Contents/MacOS/VirtualLive" >/dev/null 2>&1 || true
+sleep 1
+rm -rf "$DEST_APP"
+# ditto preserves permissions, symlinks and resource forks inside the runtime.
+ditto "$APP_SRC" "$DEST_APP"
+
+# Remove quarantine so Gatekeeper does not block the copied bundle on first run.
+xattr -dr com.apple.quarantine "$DEST_APP" 2>/dev/null || true
+
+# Ad-hoc sign after copying (the build already signed; re-sign in case the
+# copy changed anything).
+if command -v codesign >/dev/null 2>&1; then
+    codesign --force --deep --sign - --timestamp=none "$DEST_APP" >/dev/null 2>&1 || true
+fi
+
+# Desktop shortcut (a symlink to the app bundle; Finder shows the app icon).
+if [ -d "$DESKTOP_DIR" ]; then
+    ln -sfn "$DEST_APP" "$DESKTOP_DIR/VirtualLive.app" 2>/dev/null || true
+    echo "==> Ярлык на рабочем столе: $DESKTOP_DIR/VirtualLive.app"
+fi
+
+echo ""
+echo "Готово! VirtualLive установлен в ~/Applications/VirtualLive.app."
+echo "Первый запуск: откройте приложение и перейдите на вкладку «Установка» —"
+echo "  • «Драйверы» → «Установить BlackHole» (виртуальный кабель, нужен пароль администратора);"
+echo "  • «Модели» → «Скачать всё нужное»;"
+echo "  • «Colab-аккаунты» → «Войти через Google…» (свой аккаунт)."
+echo ""
+echo "Если macOS пишет, что приложение от неизвестного разработчика:"
+echo "  правый клик по VirtualLive.app → «Открыть» → «Открыть» (один раз)."
+echo ""
+read -r -p "Запустить VirtualLive сейчас? [Y/n] " ans || ans="y"
+case "${ans:-y}" in
+    [nN]*) echo "Запуск отменён. Запустите VirtualLive из ~/Applications."; exit 0 ;;
+esac
+open "$DEST_APP"

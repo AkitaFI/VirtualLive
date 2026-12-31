@@ -1,0 +1,19 @@
+# Google Colab CLI + OAuth/keyring stack.
+# Install with: pip install --ignore-requires-python -r packaging/requirements/colab.txt
+# (google-colab-cli 0.8.1 declares Requires-Python >= 3.12 in its metadata;
+#  the package is pure Python and works on the bundled Python 3.11 runtime —
+#  see packaging/requirements/README.md for the verification evidence.)
+google-colab-cli==0.8.1
+keyring==25.7.0
+keyrings.alt==5.0.2
+google-auth==2.63.7
+google-auth-oauthlib==1.6.0
+requests-oauthlib==2.0.0
+pywin32-ctypes==0.2.3; sys_platform == "win32"
+SecretStorage==3.5.0; sys_platform == "linux"
+jeepney==0.9.0; sys_platform == "linux"
+# Transitive pins: rpds-py 2026.12.2 (default for jsonschema 4.26.0) ships
+# cp312+ wheels only, so pin the last cp311 build explicitly.
+rpds-py==2026.9.1
+jsonschema==4.26.0
+referencing==0.37.0

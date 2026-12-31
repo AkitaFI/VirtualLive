@@ -1,0 +1,18 @@
+# VirtualLive runtime dependencies — macOS (arm64 + x86_64, Python 3.11)
+# Install order (see .github/workflows/release.yml):
+#   pip install -r base.txt
+#   pip install --ignore-requires-python -r colab.txt
+#   pip install -r mac.txt
+#   pip install --no-deps insightface==2.2
+-r base.txt
+# onnxruntime 1.23.2: last release with cp311 wheels for both arm64 and x86_64.
+onnxruntime==1.23.2
+# opencv 4.14.0.94 ships macosx_13_0_arm64 + macosx_14_0_x86_64 wheels; the
+# 5.x mac wheels require macOS 15 and would fail on the macos-14 arm64 runner.
+opencv-python-headless==4.14.0.94
+# Needed by cv2-enumerate-cameras on macOS (AVFoundation device enumeration).
+pyobjc-framework-AVFoundation==13.1; sys_platform == "darwin"
+# cryptography 48.0.1 is the last release shipping universal2 wheels that work
+# on Intel macOS; 49+ ship arm64-only mac wheels (Intel Mac would build from
+# source). google-auth accepts cryptography>=38.0.3 on Python < 3.14.
+cryptography==48.0.1; sys_platform == "darwin"

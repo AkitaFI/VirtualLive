@@ -227,17 +227,22 @@ def main() -> int:
         return 1
 
     # 4) UI wiring (withdrawn window): output switch + camera list + hint
-    from ui import FaceSwapApp
-    app = FaceSwapApp(start_hidden=True)
+    import customtkinter as ctk
+    from fs_tab import FaceSwapTab
+    root = ctk.CTk()
+    root.withdraw()
+    app = FaceSwapTab(root)
+    app.pack(fill="both", expand=True)
+    root.update()
     try:
         for _ in range(15):
             app.update(); time.sleep(0.03)
-        app.webcam_output_seg.set("OBS Virtual Camera")
-        app._on_webcam_output_changed("OBS Virtual Camera")
+        app.webcam_output_seg.set("Виртуальная камера")
+        app._on_webcam_output_changed("Виртуальная камера")
         app.update()
         hint = app.webcam_hint.cget("text")
         print("UI hint (OBS):", hint[:110])
-        assert "OBS Virtual Camera" in hint
+        assert "Виртуальная камера" in hint or "OBS" in hint
         app._on_cameras_found(list_cameras_detailed())
         app.update()
         print("UI camera menu:", app.camera_menu.get())
@@ -248,7 +253,8 @@ def main() -> int:
         print("UI webcam tab: OK")
     finally:
         try:
-            app.destroy()
+            app.shutdown()
+            root.destroy()
         except Exception:
             pass
 

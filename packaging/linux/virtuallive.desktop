@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=VirtualLive
+Comment=Real-time voice changer (RVC v2) and face swap
+Comment[ru]=Изменение голоса (RVC v2) и замена лиц в реальном времени
+Exec=sh -c 'cd "$HOME/.local/share/VirtualLive" && exec runtime/python/bin/python3 app.py'
+Path=$HOME/.local/share/VirtualLive
+Icon=$HOME/.local/share/VirtualLive/assets/virtuallive.png
+Terminal=false
+Categories=AudioVideo;Audio;Video;Utility;
+StartupNotify=true
+StartupWMClass=VirtualLive
+Keywords=voice;rvc;faceswap;webcam;colab;

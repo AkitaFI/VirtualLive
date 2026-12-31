@@ -16,10 +16,10 @@ Behaviour:
   * ``status()`` is fast (HTTP only) and reports whether the shared runtime and
     the face-swap service are live.
   * ``ensure_ready()``: if the RVC T4/tunnel is not up, it is created with
-    ``wincolab.bringup`` (which reuses any live T4 fast path, so starting Face
-    Swap first and RVC second, or vice versa, ends up on ONE T4).  Then it makes
-    sure the face-swap service is started in that runtime and the models are
-    loaded.
+    ``colab_runtime.bringup`` (which reuses any live T4 fast path, so starting
+    Face Swap first and RVC second, or vice versa, ends up on ONE T4).  Then it
+    makes sure the face-swap service is started in that runtime and the models
+    are loaded.
   * If the shared runtime cannot be reached, raises ``ColabUnavailable``; the UI
     reports an honest error and offers local mode.
 """
@@ -37,11 +37,15 @@ from typing import Callable, Dict, Optional, Tuple
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WS_ROOT = os.path.dirname(BASE_DIR)
-RVC_CLOUD = os.path.join(WS_ROOT, "rvc-cloud")
+# The voice module lives in <root>/voice (was rvc-cloud in the old layout).
+RVC_CLOUD = os.environ.get("VL_VOICE_DIR") or os.path.join(WS_ROOT, "voice")
 if RVC_CLOUD not in sys.path:
     sys.path.insert(0, RVC_CLOUD)
 
-import wincolab as wc  # noqa: E402
+try:
+    import colab_runtime as wc  # noqa: E402  (VirtualLive name)
+except Exception:  # pragma: no cover - legacy name fallback
+    import wincolab as wc  # type: ignore[no-redef]  # noqa: E402
 
 TUNNEL_PORT = 8788
 REMOTE_ROOT = "/content/faceswap"
@@ -49,6 +53,28 @@ REMOTE_WORK = REMOTE_ROOT + "/work"
 REMOTE_OUT = REMOTE_ROOT + "/out"
 SESSION = "rvc"
 FS_HEALTH_TIMEOUT = 5.0
+
+
+def _default_voice_id() -> str:
+    """Voice to bring up the shared T4 with: the registry default (or '').
+
+    The hardcoded legacy id is gone: the voice is read from the voice registry
+    (``voice/voices/voices.json``) via ``voices.default_voice()``, or from
+    ``VL_BOOT_VOICE`` / ``RVC_BOOT_VOICE`` when set explicitly.
+    """
+    for cand in ("VL_BOOT_VOICE", "RVC_BOOT_VOICE"):
+        val = (os.environ.get(cand) or "").strip()
+        if val:
+            return val
+    try:
+        wc_mod = sys.modules.get("voices")
+        if wc_mod is None:
+            import voices as wc_mod  # noqa: F401  (voice library next to colab_runtime)
+        if hasattr(wc_mod, "default_voice"):
+            return str(wc_mod.default_voice() or "")
+    except Exception:
+        pass
+    return ""
 
 
 class ColabUnavailable(RuntimeError):
@@ -221,7 +247,10 @@ class SharedColabBackend:
                 return True, "T4 уже запущена (общий сервер)"
         self.log("Общий сервер: поднимаю Colab T4 (перебор аккаунтов, 1–3 мин)…")
         self.progress_cb(0.02, "Поднимаю общий Colab T4…")
-        res = wc.bringup(0, "rvc_voice", log=self.log, parallel=True)
+        voice_id = _default_voice_id()
+        # bringup() returns {"ok","account","url","voice","error"} and internally
+        # uses colab_runtime.account_order() (no hardcoded account order here).
+        res = wc.bringup(0, voice_id, log=self.log, parallel=True)
         if not res.get("ok"):
             return False, str(res.get("error") or "не удалось поднять Colab T4")
         acc = int(res.get("account") or 0)

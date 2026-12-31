@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Voice training manager (PC side) for RVC Voice Changer.
+"""Voice training manager (PC side) for VirtualLive.
 
 Prepares a dataset folder from user recordings, starts training on the Colab
-T4 runtime (native Windows colab-cli via wincolab.py; no WSL), polls progress
-and imports the finished voice into the local voice library.
+T4 runtime (colab-cli via colab_runtime.py), polls progress and imports the
+finished voice into the local voice library.
 
 Layout of a job:
-    rvc-cloud/train_jobs/<job_id>/
+    voice/train_jobs/<job_id>/
         job.json                 {"job_id","voice_id","name","epochs","batch","quality","created"}
         dataset/<name>.wav       16-bit mono WAV at 48 kHz
         dataset_manifest.json    [{"name": "...", "size": 123}, ...]
         train.log                local log of the launcher-side actions
 
-Trained voice comes back as rvc-cloud/voices_incoming/<voice_id>.zip
+Trained voice comes back as voice/voices_incoming/<voice_id>.zip
 (uploaded by the runtime over the reverse tunnel to 19002) and is imported
 with voices.import_voice().
 """
@@ -26,29 +26,30 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import wincolab as wc  # noqa: E402
+import colab_runtime as wc  # noqa: E402
 
 WS = os.path.dirname(HERE)
-JOBS = os.path.join(HERE, "train_jobs")
-INCOMING = os.path.join(HERE, "voices_incoming")
+JOBS = os.environ.get("RVC_TRAIN_JOBS") or os.path.join(HERE, "train_jobs")
+INCOMING = os.environ.get("RVC_VOICES_INCOMING") or os.path.join(HERE, "voices_incoming")
 LOGS = os.path.join(HERE, "logs")
 CLOUD_URL = "http://127.0.0.1:8788"
 LOCAL_URL = "http://127.0.0.1:8767"
 SESSION = os.environ.get("RVC_COLAB_SESSION", "rvc")
 AUDIO_EXT = (".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aac", ".opus", ".webm")
 
-# Mimicore-style quality presets. Times are rough guides for a T4 and a
+# RVC training quality presets. Times are rough guides for a T4 and a
 # 5-20 minute dataset; the UI also shows the measured ETA once training starts.
 QUALITY = {
     "quick": {"label": "Быстрый тест", "epochs": 60, "note": "≈10–25 мин на T4"},
     "good": {"label": "Хорошо (рекомендуется)", "epochs": 150, "note": "≈30–60 мин на T4"},
-    "best": {"label": "Максимум", "epochs": 250, "note": "≈1–2 ч на T4 (как в Mimicore)"},
+    "best": {"label": "Максимум", "epochs": 250, "note": "≈1–2 ч на T4"},
     "custom": {"label": "Своё число эпох", "epochs": 150, "note": "укажите сами"},
 }
 QUALITY_ORDER = ("quick", "good", "best", "custom")
@@ -279,11 +280,11 @@ def _wsl(args: list[str], timeout: float = 120.0) -> tuple[int, str]:
 
 def train_cmd(cmd: str, account: int, job_id: str, timeout: float = 300.0,
               job: dict | None = None, log=None) -> tuple[int, str]:
-    """Run a training command on the account's Colab T4 via wincolab.
+    """Run a training command on the account's Colab T4 via colab_runtime.
 
-    Returns (rc, output) where output contains the same marker lines the old
-    WSL orchestrator printed: SETUP_OK/SETUP_FAIL, TRAIN_STARTED/TRAIN_FAIL,
-    TRAIN_PROGRESS {json}, TRAIN_CANCELLED, UPLOAD_OK/UPLOAD_FAIL.
+    Returns (rc, output) where output contains the marker lines the launcher
+    parses: SETUP_OK/SETUP_FAIL, TRAIN_STARTED/TRAIN_FAIL, TRAIN_PROGRESS
+    {json}, TRAIN_CANCELLED, UPLOAD_OK/UPLOAD_FAIL.
     """
     n = int(account or wc.active_account() or 0)
     if not n:
@@ -378,7 +379,7 @@ def sync_and_switch_voice(voice_id: str, server_url: str, account: int, log=None
         ok = bool(info and info.get("voice") == voice_id)
         say("Активный голос на сервере: %s" % (info.get("voice") if info else "?"))
         return ok
-    url = "%s/voice?id=%s" % (server_url, urllib.request.quote(voice_id))
+    url = "%s/voice?id=%s" % (server_url, urllib.parse.quote(voice_id))
     for attempt in range(1, 4):
         try:
             req = urllib.request.Request(url, method="POST", data=b"")
@@ -636,7 +637,7 @@ def _main(argv=None):
     p = sub.add_parser("export", help="export a voice to zip")
     p.add_argument("voice_id")
     p.add_argument("--out")
-    p = sub.add_parser("scan", help="list voices in the Mimicore app folder")
+    p = sub.add_parser("scan", help="list voices in the Mimicore app folder (optional import source)")
     p = sub.add_parser("train", help="train a voice from audio files")
     p.add_argument("--name", required=True)
     p.add_argument("--voice-id", default="")

@@ -1,27 +1,32 @@
 # -*- coding: utf-8 -*-
-"""Voice library for RVC Voice Changer.
+"""Voice library for VirtualLive (RVC v2).
 
-A *voice* is a folder under `<workspace>/rvc-cloud/voices/<id>/` with the files
-the ONNX engine needs:
+A *voice* is a folder under ``voice/voices/<id>/`` (env ``VL_VOICES_DIR`` /
+``RVC_VOICES_DIR`` for tests/overrides) with the files the ONNX engine needs:
 
     voice.onnx      RVC v2 48 kHz generator (fp16)
     index.npy       ContentVec feature index (faiss-like, fp16 rows)
     rvc.json        voice metadata (base, epochs, f0_median, register, ...)
-    meta.json       Mimicore-style metadata (optional, kept for compatibility)
+    meta.json       RVC export metadata (optional, kept for compatibility)
     reference.wav   30 s reference sample (optional)
 
 Shared base models (contentvec.onnx, rmvpe.onnx, mel_basis.npy) live in
-`cloud-pack/voice/` and are passed to the engine as --models-dir.
+``cloud-pack/voice/`` (env ``VL_MODELS_DIR`` / ``RVC_MODELS_DIR``) and are
+passed to the engine as --models-dir.
 
-The registry `<voices>/voices.json` keeps the display order and the default:
-    {"default": "rvc_voice", "voices": [{"id": ..., "name": ..., ...}, ...]}
+The registry ``<voices>/voices.json`` keeps the display order and the default:
+    {"default": "<id>", "voices": [{"id": ..., "name": ..., ...}, ...]}
+
+In the repository the registry is empty (no user voices are published); the
+user's own voices are installed through the «Установка» tab (catalog / .zip /
+folder / direct URL) or created with «Создать голос».
 
 The library also knows how to import a voice from a folder/zip produced by
-Mimicore (`%LOCALAPPDATA%\\Packages\\RednodeApps.Mimicore_*\\LocalCache\\Local\\
-Mimicore\\voices\\<id>\\`) or by any RVC export.
+Mimicore (if the app is installed on Windows) or by any RVC v2 export.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -32,8 +37,10 @@ from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WS = os.path.dirname(HERE)
-VOICES_DIR = os.environ.get("RVC_VOICES_DIR") or os.path.join(HERE, "voices")
-MODELS_DIR = os.environ.get("RVC_MODELS_DIR") or os.path.join(WS, "cloud-pack", "voice")
+VOICES_DIR = (os.environ.get("VL_VOICES_DIR") or os.environ.get("RVC_VOICES_DIR")
+              or os.path.join(HERE, "voices"))
+MODELS_DIR = (os.environ.get("VL_MODELS_DIR") or os.environ.get("RVC_MODELS_DIR")
+              or os.path.join(WS, "cloud-pack", "voice"))
 REGISTRY = os.path.join(VOICES_DIR, "voices.json")
 
 VOICE_FILES = ("voice.onnx", "index.npy", "rvc.json", "meta.json", "reference.wav")
@@ -233,7 +240,7 @@ def import_voice(source: str, name: str | None = None, voice_id: str | None = No
         else:
             root = None
         if not root:
-            raise ValueError("в источнике нет voice.onnx (это не RVC-голос Mimicore)")
+            raise ValueError("в источнике нет voice.onnx (это не RVC-голос)")
 
         rvc_json = {}
         try:
@@ -302,7 +309,7 @@ def import_voice(source: str, name: str | None = None, voice_id: str | None = No
 
 
 def export_voice(voice_id: str, out_path: str | None = None) -> str:
-    """Pack a voice into a .zip (Mimicore-compatible layout: voice/...)."""
+    """Pack a voice into a .zip (portable layout: voice/... + mimivoice.json)."""
     d = voice_dir(voice_id)
     if not os.path.isfile(os.path.join(d, "voice.onnx")):
         raise FileNotFoundError("голос не найден: %s" % voice_id)
@@ -326,6 +333,14 @@ def export_voice(voice_id: str, out_path: str | None = None) -> str:
 
 
 def mimicore_voices_root() -> str | None:
+    """Best-effort lookup of voices installed by the Mimicore app (optional import source).
+
+    Windows: %LOCALAPPDATA%\\Packages\\RednodeApps.Mimicore_*\\LocalCache\\Local\\Mimicore\\voices;
+    macOS/Linux: the app is not available there, so return None.
+    """
+    import sys
+    if not sys.platform.startswith("win"):
+        return None
     base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Packages")
     if not os.path.isdir(base):
         return None
@@ -338,7 +353,7 @@ def mimicore_voices_root() -> str | None:
 
 
 def scan_mimicore() -> list[dict]:
-    """Existing RVC voices in the Mimicore app data folder."""
+    """Existing RVC voices in the Mimicore app data folder (optional import source)."""
     root = mimicore_voices_root()
     out = []
     if not root:
@@ -361,26 +376,59 @@ def scan_mimicore() -> list[dict]:
 
 
 # --------------------------------------------------------------------------- #
-# migration of the original single voice
+# migration of legacy single-voice layouts
 # --------------------------------------------------------------------------- #
 def migrate_single_voice() -> bool:
-    """Seed the library from cloud-pack/voice (the original Mimicore voice)."""
+    """Seed the library from a legacy single-voice folder, if present (idempotent).
+
+    Older builds kept the voice directly in ``cloud-pack/voice/`` (voice.onnx +
+    index.npy next to the base models).  If the registry is empty and such a
+    folder exists, it is imported under the generic id ``voice`` (never a
+    hardcoded personal id).  Returns True when a voice was imported.
+    """
     os.makedirs(VOICES_DIR, exist_ok=True)
     src = MODELS_DIR
-    if not os.path.isfile(os.path.join(src, "voice.onnx")):
+    if not (os.path.isfile(os.path.join(src, "voice.onnx"))
+            and os.path.isfile(os.path.join(src, "index.npy"))):
         return False
     reg = load_registry()
-    if any(v.get("id") == "rvc_voice" for v in reg.get("voices", [])):
+    if [v for v in reg.get("voices", []) if v.get("id")]:
         return False
-    dst = voice_dir("rvc_voice")
+    dst = voice_dir("voice")
     os.makedirs(dst, exist_ok=True)
-    for fn in ("voice.onnx", "index.npy", "rvc.json", "meta.json", "reference.wav"):
+    for fn in VOICE_FILES:
         s = os.path.join(src, fn)
         if os.path.isfile(s):
             shutil.copy2(s, os.path.join(dst, fn))
-    meta = read_meta("rvc_voice")
-    register_voice("rvc_voice", "rvc_voice (Mimicore, Amelia)", meta, make_default=True)
+    meta = read_meta("voice")
+    register_voice("voice", meta.get("name") or "voice", meta, make_default=True)
     return True
+
+
+def migrate_legacy_voices(old_root: str) -> int:
+    """Import voices (folders or a zip) from a legacy directory, e.g. an old rvc-cloud/voices.
+
+    Never copies accounts/tokens; only voice folders with voice.onnx+index.npy.
+    Returns the number of voices imported.
+    """
+    n = 0
+    if not old_root or not os.path.isdir(old_root):
+        return 0
+    for name in sorted(os.listdir(old_root)):
+        d = os.path.join(old_root, name)
+        if os.path.isdir(d) and os.path.isfile(os.path.join(d, "voice.onnx")):
+            try:
+                import_voice(d, name=name)
+                n += 1
+            except Exception:  # noqa: BLE001
+                pass
+    for z in sorted(glob.glob(os.path.join(old_root, "*.zip"))):
+        try:
+            import_voice(z)
+            n += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return n
 
 
 if __name__ == "__main__":

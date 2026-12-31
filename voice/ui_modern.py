@@ -1,25 +1,29 @@
 # -*- coding: utf-8 -*-
-"""Modern UI for RVC Voice Changer (CustomTkinter).
+"""Modern UI for the VirtualLive «Голос» tab (CustomTkinter).
 
-The whole application logic lives in RVC_Launcher.Launcher; this module only
-builds the window and exposes the same public attributes the rest of the
-launcher uses (mic_var, mic_box, out_var, out_box, buf_var, prefer_local,
-monitor_var, sens_var, vol_var, acc_label, btn_add_acc, voice_var, voice_box,
-voice_info, btn_voice_add, btn_voice_new, btn_start, btn_stop, btn_mictest,
-mic_level, status, log, ...).  The old ttk layout was replaced because the
-user asked for a nicer, fully editable interface.
+The whole application logic lives in voice_tab.VoiceTab; this module only
+builds the tab's widgets inside a parent frame (``build(app, parent=...)``) and
+exposes the same public attributes the rest of the tab uses (mic_var, mic_box,
+out_var, out_box, buf_var, prefer_local, monitor_var, sens_var, vol_var,
+acc_label, btn_add_acc, voice_var, voice_box, voice_info, btn_voice_add,
+btn_voice_new, btn_start, btn_stop, btn_mictest, mic_level, status, log, ...).
+
+``build(app)`` without ``parent`` keeps the legacy standalone behaviour (builds
+into the root window and sets its title/geometry); ``build(app, parent=frame)``
+is the embeddable path used by VoiceTab: no window-level calls are made.
 
 Sections:
-  * header: icon + title + connection mode selector (Авто / Colab / Локально)
+  * header: icon + title + connection mode selector (Авто / Colab T4 / Локально)
   * voice: picker + add/train + info
   * sound: mic/out pickers, mic test, sensitivity, mic/output/monitor gain
-  * quality: pitch, index rate, protect, buffer + presets (Mimicore defaults)
+  * quality: pitch, index rate, protect, buffer + presets (RVC v2 defaults)
   * accounts: Colab accounts list + add
   * log + status bar
 """
 from __future__ import annotations
 
 import os
+import sys
 import tkinter as tk
 
 import customtkinter as ctk
@@ -35,6 +39,10 @@ ACCENT_HOVER = "#2563eb"
 GOOD = "#22c55e"
 WARN = "#f59e0b"
 BAD = "#ef4444"
+
+# Fonts: Segoe UI on Windows, a sane sans-serif fallback on macOS/Linux.
+_FONT = "Segoe UI" if os.name == "nt" else ("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans")
+_MONO = "Consolas" if os.name == "nt" else ("Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono")
 
 
 def apply_theme() -> None:
@@ -73,7 +81,7 @@ class Section(ctk.CTkFrame):
         super().__init__(master, fg_color=CARD, corner_radius=14,
                          border_width=1, border_color=BORDER, **kw)
         self.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(self, text=title, font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+        ctk.CTkLabel(self, text=title, font=ctk.CTkFont(family=_FONT, size=12, weight="bold"),
                      text_color=DIM).grid(row=0, column=0, columnspan=2, sticky="w",
                                           padx=16, pady=(12, 6))
         self._row = 1
@@ -86,7 +94,7 @@ class Section(ctk.CTkFrame):
     def label(self, text: str, row: int | None = None, **kw) -> ctk.CTkLabel:
         r = self.row() if row is None else row
         lbl = ctk.CTkLabel(self, text=text, text_color=FG, anchor="w",
-                           font=ctk.CTkFont(family="Segoe UI", size=12), **kw)
+                           font=ctk.CTkFont(family=_FONT, size=12), **kw)
         lbl.grid(row=r, column=0, sticky="w", padx=(16, 8), pady=4)
         return lbl
 
@@ -96,25 +104,47 @@ class Section(ctk.CTkFrame):
         return w
 
 
-def build(app) -> None:
-    """Build the whole window.  `app` is the Launcher (tk.Tk subclass)."""
-    apply_theme()
-    app.title("RVC Voice Changer — голос как в Mimicore")
-    app.geometry("1120x860")
-    app.minsize(1000, 740)
-    app.configure(fg_color=BG)
-    try:
-        icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rvc.ico")
-        if os.path.isfile(icon):
-            app.iconbitmap(default=icon)
-    except Exception:  # noqa: BLE001
-        pass
+def build(app, parent=None) -> None:
+    """Build the voice tab.
 
-    root = ctk.CTkFrame(app, fg_color=BG)
+    ``app`` is the VoiceTab (or, in legacy standalone mode, a tk root with the
+    launcher methods).  With ``parent`` the UI is built inside that frame with
+    no window-level configuration (title/geometry/iconbitmap) -- the shell owns
+    the window.  Without ``parent`` the old standalone behaviour is kept.
+    """
+    if parent is None:
+        apply_theme()
+        # standalone: build into the root window itself
+        if hasattr(app, "title"):
+            app.title("VirtualLive — голос")
+        if hasattr(app, "geometry"):
+            app.geometry("1120x860")
+        if hasattr(app, "minsize"):
+            app.minsize(1000, 740)
+        try:
+            app.configure(fg_color=BG)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rvc.ico")
+            if os.path.isfile(icon):
+                app.iconbitmap(default=icon)
+        except Exception:  # noqa: BLE001
+            pass
+        container = app
+    else:
+        # embedded in the VirtualLive shell: never touch the window and never
+        # re-apply the theme (the shell owns both; changing the appearance
+        # mode re-themes every CTk root and resets its titlebar icon on Windows,
+        # which showed up as a spurious root.iconbitmap() call).
+        container = parent
+
+    root = ctk.CTkFrame(container, fg_color=BG, corner_radius=0)
     root.pack(fill="both", expand=True, padx=14, pady=12)
     root.grid_columnconfigure(0, weight=1, minsize=430)
     root.grid_columnconfigure(1, weight=1, minsize=430)
     root.grid_rowconfigure(2, weight=1)
+    app._root_frame = root
 
     # ---------------- header ----------------
     head = ctk.CTkFrame(root, fg_color="transparent")
@@ -130,10 +160,10 @@ def build(app) -> None:
             ctk.CTkLabel(head, image=img, text="").grid(row=0, column=0, rowspan=2, padx=(0, 10))
     except Exception:  # noqa: BLE001
         pass
-    ctk.CTkLabel(head, text="RVC Voice Changer", text_color=FG,
-                 font=ctk.CTkFont(family="Segoe UI", size=22, weight="bold")).grid(row=0, column=1, sticky="w")
+    ctk.CTkLabel(head, text="Голос (RVC v2)", text_color=FG,
+                 font=ctk.CTkFont(family=_FONT, size=22, weight="bold")).grid(row=0, column=1, sticky="w")
     ctk.CTkLabel(head, text="Микрофон → RVC (Colab T4 или локальная GPU) → виртуальный кабель → игра",
-                 text_color=DIM, font=ctk.CTkFont(family="Segoe UI", size=12)).grid(row=1, column=1, sticky="w")
+                 text_color=DIM, font=ctk.CTkFont(family=_FONT, size=12)).grid(row=1, column=1, sticky="w")
 
     mode_box = ctk.CTkFrame(head, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
     mode_box.grid(row=0, column=2, rowspan=2, sticky="e")
@@ -150,7 +180,7 @@ def build(app) -> None:
     bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 10))
     app.btn_start = ctk.CTkButton(bar, text="▶  Запустить голос", height=44, width=200,
                                   corner_radius=12, fg_color=ACCENT, hover_color=ACCENT_HOVER,
-                                  font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
+                                  font=ctk.CTkFont(family=_FONT, size=15, weight="bold"),
                                   command=app.start)
     app.btn_start.pack(side="left", padx=(14, 8), pady=10)
     app.btn_stop = ctk.CTkButton(bar, text="■  Остановить", height=44, width=140,
@@ -158,7 +188,7 @@ def build(app) -> None:
                                  text_color=FG, state="disabled", command=app.stop)
     app.btn_stop.pack(side="left", padx=4, pady=10)
     app.status = ctk.CTkLabel(bar, text="Готово к запуску", text_color=DIM,
-                              font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"))
+                              font=ctk.CTkFont(family=_FONT, size=13, weight="bold"))
     app.status.pack(side="left", padx=14)
 
     # ---------------- left column (scrollable: many editable settings) ----------------
@@ -258,11 +288,11 @@ def build(app) -> None:
     ssec.widget(app.mic_level, sticky="w")
 
     # --- quality card
-    qsec = Section(left, "КАЧЕСТВО ГОЛОСА (как в Mimicore)")
+    qsec = Section(left, "КАЧЕСТВО ГОЛОСА (RVC v2)")
     qsec.grid(row=2, column=0, sticky="ew")
     qsec.label("Пресет")
-    app.preset_var = tk.StringVar(value="Как в Mimicore")
-    app.preset_box = CompatCombo(qsec, values=["Как в Mimicore", "Мягче / естественнее",
+    app.preset_var = tk.StringVar(value="Сбалансированный")
+    app.preset_box = CompatCombo(qsec, values=["Сбалансированный", "Мягче / естественнее",
                                                    "Ярче тембр", "Свои настройки"],
                                      variable=app.preset_var, state="readonly", height=34,
                                      command=lambda v: app._on_preset(v))
@@ -322,11 +352,13 @@ def build(app) -> None:
     # --- tips card
     tsec = Section(right, "ПОДСКАЗКИ")
     tsec.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-    tips = ("• В игре / Discord выбери микрофон «CABLE Output (VB-Audio Virtual Cable)».\n"
-            "• Голос НЕ запускается сам: открой окно и нажми «▶ Запустить голос».\n"
+    tips = ("• В игре / Discord выбери микрофон виртуального кабеля: Windows — «CABLE Output (VB-Audio Virtual Cable)», "
+            "macOS — «BlackHole 2ch», Linux — «VirtualLive_Cable».\n"
+            "• Голос НЕ запускается сам: открой вкладку и нажми «▶ Запустить голос».\n"
             "• «Авто» = сначала Colab T4 (перебор аккаунтов), при 503 — локальная GPU.\n"
-            "• Все настройки выше применяются на лету и сохраняются в settings.json.\n"
-            "• Полный лог — в окне ниже и в rvc-cloud\\logs\\launcher.log.")
+            "• Если Colab-сессия оборвалась (простой или сеть), голос сам поднимет новую T4 и перезапустит клиент.\n"
+            "• Все настройки применяются на лету и сохраняются в voice/settings.json.\n"
+            "• Полный лог — в окне ниже и в voice/logs/launcher.log.")
     ctk.CTkLabel(tsec, text=tips, text_color=DIM, justify="left", anchor="w",
                  font=ctk.CTkFont(size=11)).grid(row=1, column=0, columnspan=2, sticky="w",
                                                  padx=16, pady=(0, 12))
@@ -336,7 +368,7 @@ def build(app) -> None:
     lsec.grid(row=2, column=0, sticky="nsew")
     lsec.grid_rowconfigure(1, weight=1)
     app.log = ctk.CTkTextbox(lsec, fg_color="#0a0c10", text_color="#cfd6e2",
-                             font=ctk.CTkFont(family="Consolas", size=11),
+                             font=ctk.CTkFont(family=_MONO, size=11),
                              corner_radius=10, wrap="word", border_width=0)
     app.log.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=12, pady=(0, 12))
 

@@ -4,8 +4,8 @@
 Usage:
     .venv\Scripts\python.exe tools\smoke_photo.py [--src samples\src1.jpg] [--dst samples\src2.jpg]
 
-Uses the bundled desktop photos copied to samples/src1.jpg (source face) and
-samples/src2.jpg (target). Verifies:
+Uses samples/src1.jpg (source face) and samples/src2.jpg (target) from the
+local samples/ folder (not shipped in git; put your own test photos there). Verifies:
   * output file exists and differs from target in the face region
   * a face is still detected in the output
   * prints providers and timings

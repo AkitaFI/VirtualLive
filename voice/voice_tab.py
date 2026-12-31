@@ -1,19 +1,24 @@
 # -*- coding: utf-8 -*-
-"""RVC Cloud Voice Changer — Windows launcher (one click, no WSL needed).
+"""VirtualLive — вкладка «Голос» (RVC v2: Colab T4 или локальная GPU).
 
-Flow:
-  1. Try to bring up a free Google Colab T4 runtime using the NATIVE Windows
-     colab-cli (rvc-cloud/wincolab.py; python in rvc-cloud/pycolab). No WSL
-     process, no vmmem: the tunnel is a plain Windows OpenSSH process.
-  2. If Colab T4 capacity is unavailable (HTTP 503) or anything fails, fall back
-     to the LOCAL server on this PC's NVIDIA GPU (port 8767).
-  3. Start the streaming client: mic -> server (RVC) -> CABLE Input (VB-Audio).
+Встраиваемая вкладка ``VoiceTab(ctk.CTkFrame)``: оболочка VirtualLive
+(vl/shell.py) создаёт её внутри своего окна и вызывает ``shutdown()`` при
+закрытии.  Файл также запускается как отдельное приложение:
 
-The voice is started ONLY by pressing "▶ Запустить голос" (or with the explicit
---autostart flag). Everything is logged to rvc-cloud/logs/launcher.log as well
-as to the window.
+    python voice/voice_tab.py [--autostart] [--local] [--cloud] [--monitor]
 
-In the game / app choose "CABLE Output (VB-Audio Virtual Cable)" as microphone.
+Поток работы:
+  1. Поднять Colab T4 через colab-cli (colab_runtime.py) и SSH-туннель; при
+     503/недоступности T4 в режиме «Авто» — локальный сервер на GPU этого ПК.
+  2. Watchdog следит за /health каждые ~15 с и за процессом клиента: если T4
+     «умерла» от простоя или сервер/туннель пропали (не по кнопке «Стоп»),
+     вкладка сама ищет новую T4 (перебор аккаунтов), перезаливает скрипты/
+     модели/голос и перезапускает клиент — без участия пользователя.
+  3. Потоковый клиент: микрофон → сервер (RVC) → виртуальный кабель
+     (Windows: CABLE Input, macOS: BlackHole 2ch, Linux: VirtualLive_Cable).
+
+Голос НЕ запускается сам: только по кнопке «▶ Запустить голос» или с явным
+--autostart.  Лог пишется в voice/logs/launcher.log и в окно.
 """
 from __future__ import annotations
 
@@ -27,33 +32,35 @@ import time
 import tkinter as tk
 import urllib.parse
 import urllib.request
-from tkinter import messagebox, ttk
+
+import customtkinter as ctk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import device_util  # noqa: E402
 import settings as user_settings  # noqa: E402
 import train_manager as tm  # noqa: E402
 import ui_modern  # noqa: E402
 import voices  # noqa: E402
-import wincolab as wc  # noqa: E402
+import watchdog  # noqa: E402
+import colab_runtime as wc  # noqa: E402
 
-# The voice library module lives next to the launcher, so importing it above
-# also validates the deployment; the UI dialogs are imported lazily so that a
-# broken dialog never prevents the voice changer from starting.
 WS = os.path.dirname(HERE)
 LOGS = os.path.join(HERE, "logs")
 os.makedirs(LOGS, exist_ok=True)
 LAUNCHER_LOG = os.path.join(LOGS, "launcher.log")
 CLIENT = os.path.join(HERE, "client_rvc.py")
-RUST_CLIENT = os.path.join(HERE, "rvc-client-rs", "target", "release", "rvc-client.exe")
+RUST_CLIENT = os.path.join(HERE, "rvc-client-rs", "target", "release",
+                           "rvc-client.exe" if os.name == "nt" else "rvc-client")
 LOCAL_UP = os.path.join(HERE, "local_rvc_up.py")
 MIC_CHECK = os.path.join(HERE, "mic_check.py")
 ICON_ICO = os.path.join(HERE, "rvc.ico")
 PYCOLAB = os.path.join(HERE, "pycolab")
-PYCOLAB_PY = os.path.join(PYCOLAB, "Scripts", "python.exe")
-WIN_LOGIN = os.path.join(HERE, "tools", "win_login.py")
+PYCOLAB_PY = (os.path.join(PYCOLAB, "Scripts", "python.exe") if os.name == "nt"
+              else os.path.join(PYCOLAB, "bin", "python3"))
+LOGIN_HELPER = os.path.join(HERE, "tools", "login_helper.py")
 CLOUD_SESSION = os.environ.get("RVC_COLAB_SESSION", "rvc")
 LOCAL_PORT = 8767
 CLOUD_PORT = 8788
@@ -62,37 +69,62 @@ LOCAL_URL = f"http://127.0.0.1:{LOCAL_PORT}"
 HEALTH_TIMEOUT = 4.0
 HEALTH_FAILS_BEFORE_SWITCH = 4   # ~12-16 s of no /health -> fail over
 AUTOSWITCH = os.environ.get("RVC_AUTOSWITCH", "1") != "0"
+# Watchdog: probe /health every WATCHDOG_INTERVAL seconds; FAIL_THRESHOLD
+# consecutive dead probes (server or tunnel) mean the T4 is gone.  Colab
+# runtimes die from inactivity (~10–30 min) or network drops, so recovery is
+# automatic: kill the tunnel, mark the account, bring up a NEW T4 (accounts are
+# tried in wc.account_order), re-push scripts and voice, restart the client.
+WATCHDOG_INTERVAL = float(os.environ.get("RVC_WATCHDOG_INTERVAL", "15"))
+WATCHDOG_FAIL_THRESHOLD = int(os.environ.get("RVC_WATCHDOG_FAILS", "3"))
+# Hard cap on automatic cloud re-bring-ups per continuous run before switching
+# to the local GPU (auto mode) / stopping (cloud-only), so a permanent outage
+# cannot spin forever.
+CLOUD_MAX_ROUNDS = int(os.environ.get("RVC_CLOUD_MAX_ROUNDS", "4"))
+CLIENT_MAX_RESTARTS = int(os.environ.get("RVC_CLIENT_MAX_RESTARTS", "8"))
+MIN_CLIENT_UPTIME = float(os.environ.get("RVC_CLIENT_MIN_UPTIME", "20"))
 
-DEFAULT_MIC = "Микрофон (3- USB PnP Audio Device)@MME"
-DEFAULT_OUT = "CABLE Input (VB-Audio Virtual Cable)@MME"
-
-# Never flash a console window: every helper process (rvc-client.exe, python
-# fallback client, colab-cli, powershell, login helper) is a console program
-# and would otherwise open its own black window on the desktop.
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-_HIDDEN_STARTUP = None
-if os.name == "nt":
-    try:
-        _HIDDEN_STARTUP = subprocess.STARTUPINFO()
-        _HIDDEN_STARTUP.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        _HIDDEN_STARTUP.wShowWindow = 0  # SW_HIDE
-    except Exception:  # noqa: BLE001
-        _HIDDEN_STARTUP = None
+DEFAULT_MIC = device_util.default_mic_spec()
+DEFAULT_OUT = device_util.default_out_spec()
 
 
 def _hidden_kwargs() -> dict:
-    """subprocess kwargs that create the child without a visible console."""
+    """subprocess kwargs that create the child without a visible console (Windows)."""
     kw: dict = {}
-    if _NO_WINDOW:
-        kw["creationflags"] = _NO_WINDOW
-    if _HIDDEN_STARTUP is not None:
-        kw["startupinfo"] = _HIDDEN_STARTUP
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            kw["creationflags"] = flags
+        try:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE
+            kw["startupinfo"] = si
+        except Exception:  # noqa: BLE001
+            pass
     return kw
 
 
-class Launcher(ui_modern.ctk.CTk):
-    def __init__(self):
-        super().__init__()
+def _http_json(url: str, timeout: float = 4.0) -> dict | None:
+    try:
+        req = urllib.request.Request(url, headers={"Connection": "close"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read(4096).decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class VoiceTab(ctk.CTkFrame):
+    """Вкладка «Голос»: RVC v2 (Colab T4 / локальная GPU) + потоковый клиент.
+
+    Контракт встраиваемой вкладки (docs/DEV_SPEC.md):
+      * ``__init__(self, master)`` — строит UI внутри ``master``; НЕ вызывает
+        title/geometry/iconbitmap/protocol/withdraw;
+      * ``shutdown()`` — остановить голос/клиент/туннель, сохранить настройки,
+        закрыть лог (вызывается оболочкой при закрытии окна).
+    """
+
+    def __init__(self, master):
+        super().__init__(master, fg_color=ui_modern.BG, corner_radius=0)
         self.q: queue.Queue[str] = queue.Queue()
         self.up_proc: subprocess.Popen | None = None
         self.client_proc: subprocess.Popen | None = None
@@ -100,6 +132,7 @@ class Launcher(ui_modern.ctk.CTk):
         self.running = False
         self.mic_testing = False
         self.account_adding = False
+        self._shutdown_done = False
         try:
             self.active_account = int(wc.active_account() or 0)
         except Exception:  # noqa: BLE001
@@ -123,12 +156,17 @@ class Launcher(ui_modern.ctk.CTk):
         self._suppress_live = False
         self._save_timer = None
         self._preset_applying = False
+        # watchdog state
+        self._watchdog_fails = 0
+        self._watch_gen = 0
+        self._cloud_rounds = 0
+        self._last_health_ok = time.time()
         try:
             voices.migrate_single_voice()
         except Exception:  # noqa: BLE001
             pass
         self._log_file = open(LAUNCHER_LOG, "a", encoding="utf-8", errors="replace")
-        self._log_file.write("\n=== launcher start %s (pid %d) args=%s ===\n"
+        self._log_file.write("\n=== voice tab start %s (pid %d) args=%s ===\n"
                              % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), sys.argv[1:]))
         self._log_file.flush()
         self._build()
@@ -137,7 +175,8 @@ class Launcher(ui_modern.ctk.CTk):
         self.after(200, self.refresh_devices)
         self.after(300, self.refresh_voices)
         self.after(400, self.refresh_accounts)
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # No window-level protocol here: the shell owns WM_DELETE_WINDOW.
+        # Standalone main() wires it up itself (see bottom of this file).
 
     # ---------- logging ----------
     def say(self, msg: str):
@@ -151,7 +190,31 @@ class Launcher(ui_modern.ctk.CTk):
 
     # ---------- UI ----------
     def _build(self):
-        ui_modern.build(self)
+        ui_modern.build(self, parent=self)
+
+    def _effective_devices(self) -> tuple[str, str]:
+        """Mic/out specs for the client: the UI selection, else the OS defaults.
+
+        On Windows the UI list is MME ("name@MME"); on macOS/Linux it is a plain
+        device name.  An empty selection falls back to the OS default input and
+        the platform virtual cable (CABLE Input / BlackHole 2ch / VirtualLive_Cable).
+        """
+        s = self._read_ui_settings()
+        mic = (s.get("mic") or "").strip() or device_util.default_mic_spec()
+        if not mic:
+            try:
+                mics = device_util.list_inputs()
+                mic = mics[0] if mics else ""
+            except Exception:  # noqa: BLE001
+                mic = ""
+        out = (s.get("out") or "").strip() or device_util.default_out_spec()
+        if not out:
+            try:
+                outs = device_util.list_outputs()
+                out = outs[0] if outs else ""
+            except Exception:  # noqa: BLE001
+                out = ""
+        return mic, out
 
     # ---------- settings (persisted + applied live) ----------
     def _load_settings_into_ui(self):
@@ -266,6 +329,7 @@ class Launcher(ui_modern.ctk.CTk):
     def _on_preset(self, name: str):
         if self._preset_applying:
             return
+        name = user_settings.normalize_preset(name)
         self.preset_var.set(name)
         pr = user_settings.QUALITY_PRESETS.get(name)
         if not pr:
@@ -282,7 +346,7 @@ class Launcher(ui_modern.ctk.CTk):
 
     def _apply_live_settings(self):
         """Save + push settings to the running server (POST /config) and the
-        running Rust client (control file).  Changes that the client only reads
+        running client (control file).  Changes that the client only reads
         at startup (microphone / output device / monitor / sensitivity) restart
         the client so every editable control takes effect immediately."""
         self._schedule_save()
@@ -342,14 +406,9 @@ class Launcher(ui_modern.ctk.CTk):
         else:
             cands += [CLOUD_URL, LOCAL_URL]
         for url in cands:
-            try:
-                req = urllib.request.Request(url + "/health", headers={"Connection": "close"})
-                with urllib.request.urlopen(req, timeout=2.0) as r:
-                    info = json.loads(r.read(4096).decode("utf-8", "replace"))
-                if info.get("ready"):
-                    return url
-            except Exception:
-                continue
+            info = _http_json(url + "/health", timeout=2.0)
+            if info and info.get("ready"):
+                return url
         return ""
 
     def _apply_server_config(self, s: dict | None = None, force: bool = False):
@@ -376,8 +435,7 @@ class Launcher(ui_modern.ctk.CTk):
 
     # ---------- log / UI queue ----------
     # Worker threads never touch Tk directly: they put messages on this queue,
-    # and the main thread drains it in _drain().  say() is defined above and
-    # also appends to logs/launcher.log.
+    # and the main thread drains it in _drain().
     def _drain(self):
         try:
             while True:
@@ -429,51 +487,36 @@ class Launcher(ui_modern.ctk.CTk):
                         ui_modern.set_status(self, "Микрофон молчит — проверь гарнитуру", "warn")
         except queue.Empty:
             pass
-        self.after(120, self._drain)
+        except Exception:
+            pass
+        if not self._shutdown_done:
+            self.after(120, self._drain)
 
     # ---------- device lists ----------
     def refresh_devices(self):
-        """Fill the microphone/output comboboxes from PortAudio (name@MME style)."""
+        """Fill the microphone/output comboboxes from PortAudio.
+
+        Windows: MME devices only (most compatible; full names restored).
+        macOS / Linux: all input devices + all output devices, virtual cable
+        first.  See device_util.py for the cross-platform logic.
+        """
         try:
-            import sounddevice as sd
-            apis = sd.query_hostapis()
-            devs = sd.query_devices()
+            mics = device_util.list_inputs()
+            outs = device_util.list_outputs()
         except Exception as e:  # noqa: BLE001
             self.say("[devices] не удалось получить список: %r" % (e,))
             return
-        mics, outs = [], []
-        full_names = [d["name"] for d in devs if "MME" not in apis[d["hostapi"]]["name"]]
-
-        def pretty(nm: str) -> str:
-            # MME truncates names to 31 chars; restore the full name for display
-            if len(nm) >= 30:
-                for f in full_names:
-                    if f.startswith(nm) or nm.startswith(f[:30]):
-                        return f
-            return nm
-
-        for i, d in enumerate(devs):
-            api = apis[d["hostapi"]]["name"]
-            if "MME" not in api:
-                continue
-            nm = pretty(d["name"])
-            if d["max_input_channels"] > 0:
-                mics.append("%s@MME" % nm)
-            if d["max_output_channels"] > 0 and ("CABLE Input" in nm or "USB PnP" in nm or "Dubbing" in nm):
-                outs.append("%s@MME" % nm)
         self.mic_box.configure(values=mics)
         self.out_box.configure(values=outs)
         # keep current selection if it still exists, otherwise pick a sensible default
         cur = self.mic_var.get().strip()
         if cur not in mics:
-            for pref in ("USB PnP", "Dubbing Microphone"):
-                hit = next((m for m in mics if pref.lower() in m.lower()), None)
-                if hit:
-                    self.mic_var.set(hit)
-                    break
+            hit = device_util.preferred_mic(mics)
+            if hit:
+                self.mic_var.set(hit)
         cur_out = self.out_var.get().strip()
         if cur_out not in outs:
-            hit = next((o for o in outs if "CABLE Input" in o), outs[0] if outs else "")
+            hit = device_util.preferred_output(outs)
             if hit:
                 self.out_var.set(hit)
 
@@ -494,14 +537,9 @@ class Launcher(ui_modern.ctk.CTk):
     def _server_voice(self, url: str | None = None) -> str:
         """Voice id the running server currently serves ('' if unknown)."""
         for u in ([url] if url else [CLOUD_URL, LOCAL_URL]):
-            try:
-                req = urllib.request.Request(u + "/health", headers={"Connection": "close"})
-                with urllib.request.urlopen(req, timeout=1.0) as r:
-                    info = json.loads(r.read(4096).decode("utf-8", "replace"))
-                if info.get("ready"):
-                    return str(info.get("voice") or "")
-            except Exception:
-                continue
+            info = _http_json(u + "/health", timeout=1.0)
+            if info and info.get("ready"):
+                return str(info.get("voice") or "")
         return ""
 
     def refresh_voices(self, select: str | None = None):
@@ -542,10 +580,14 @@ class Launcher(ui_modern.ctk.CTk):
     def _update_voice_info(self):
         v = next((x for x in self.voices if x["id"] == self.active_voice), None)
         if not v:
-            self.voice_info.configure(text="Голосов пока нет — нажми «Добавить голос» или «Создать голос».")
+            self.voice_info.configure(
+                text="Голосов пока нет — установите голос во вкладке «Установка» "
+                     "или нажмите «Добавить голос» / «Создать голос».")
             return
-        base = {"titan_medium": "TITAN Medium", "rvc_v2_official": "RVC v2 official"}.get(v.get("base", ""), v.get("base") or "—")
-        src = {"mimicore-trainer": "обучен в Mimicore", "rvc-cloud-trainer": "обучен здесь (Colab)",
+        base = {"titan_medium": "TITAN Medium", "rvc_v2_official": "RVC v2 official"}.get(
+            v.get("base", ""), v.get("base") or "—")
+        src = {"mimicore-trainer": "обучен RVC v2", "rvc-cloud-trainer": "обучен здесь (Colab)",
+               "rvc-vl-trainer": "обучен здесь (Colab)",
                "import": "импортирован"}.get(v.get("source", ""), v.get("source") or "—")
         self.voice_info.configure(
             text="Активный голос: %s  |  база: %s  |  эпох: %s  |  %s  |  источник: %s"
@@ -625,36 +667,8 @@ class Launcher(ui_modern.ctk.CTk):
         time.sleep(0.1)
         import sounddevice as sd
 
-        def resolve(s):
-            apis = sd.query_hostapis()
-            devs = sd.query_devices()
-            if s.isdigit():
-                return int(s), devs[int(s)]["name"]
-            api_want = None
-            name = s
-            if "@" in s:
-                name, api_want = s.rsplit("@", 1)
-                name = name.strip(); api_want = api_want.strip().upper()
-            key = name.strip().lower().replace(" ", "")
-            cands = []
-            for i, d in enumerate(devs):
-                if d["max_input_channels"] <= 0:
-                    continue
-                api = apis[d["hostapi"]]["name"].upper()
-                dn = d["name"].lower().replace(" ", "")
-                if key in dn or dn[:24] in key:
-                    cands.append((i, api, d["name"]))
-            if not cands:
-                return None, None
-            if api_want:
-                exact = [c for c in cands if api_want == c[1][:len(api_want)]]
-                if exact:
-                    cands = exact
-            cands.sort(key=lambda c: 0 if "MME" in c[1] else 1)
-            return cands[0][0], cands[0][2]
-
         try:
-            idx, name = resolve(spec)
+            idx, name = device_util.resolve(spec, "input")
             if idx is None:
                 self.say("[mic] устройство не найдено: %r (нажми «Проверить микрофон» после выбора)" % spec)
                 self.q.put(("mictest_done", (0.0, "не найдено")))
@@ -684,7 +698,8 @@ class Launcher(ui_modern.ctk.CTk):
                 lvl = max(cur)
                 bar = "█" * int(min(20, lvl * 20))
                 self.q.put(("mic_level", "%s %.3f" % (bar or "·", lvl)))
-            st.stop(); st.close()
+            st.stop()
+            st.close()
             p = peak[0]
             if p > 0.05:
                 msg = "OK: микрофон слышит (пик %.2f)" % p
@@ -692,7 +707,7 @@ class Launcher(ui_modern.ctk.CTk):
                 msg = "ТИХО: пик %.3f — проверь громкость/усиление микрофона" % p
             else:
                 msg = "ТИШИНА: микрофон не даёт звука (пик %.3f). Проверь кнопку mute на гарнитуре, " \
-                      "Windows → Конфиденциальность → Микрофон, и переподключи USB." % p
+                      "разрешение на микрофон в системе и переподключи USB." % p
             self.say("[mic] " + msg)
             self.q.put(("mictest_done", (p, msg)))
         except Exception as e:  # noqa: BLE001
@@ -709,9 +724,14 @@ class Launcher(ui_modern.ctk.CTk):
         self.restart_client_request.clear()
         self.restart_all_request.clear()
         self._failover_pending = False
+        self._watchdog_fails = 0
+        self._cloud_rounds = 0
+        self._cloud_attempts = 0
+        self._last_health_ok = time.time()
         # read Tk variables on the UI thread; worker threads must not touch Tk
         self.settings = user_settings.save(self._read_ui_settings())
         s = self.settings
+        eff_mic, eff_out = self._effective_devices()
         self._job = {
             "mode": s["mode"],
             "prefer_local": s["mode"] == "local",
@@ -721,8 +741,8 @@ class Launcher(ui_modern.ctk.CTk):
             "vol": "%d%%" % round(s["out_gain"] * 100),
             "out_gain": s["out_gain"],
             "mic_gain": s["mic_gain"],
-            "mic": s["mic"] or DEFAULT_MIC,
-            "out": s["out"] or DEFAULT_OUT,
+            "mic": eff_mic,
+            "out": eff_out,
             "buf": "%.2f" % s["buffer"],
             "pitch": s["pitch"],
             "index_rate": s["index_rate"],
@@ -749,12 +769,7 @@ class Launcher(ui_modern.ctk.CTk):
     def _ensure_server_voice(self, url: str, voice_id: str, on_cloud: bool):
         """After bring-up: make sure the server serves voice_id (sync + POST /voice)."""
         try:
-            info = None
-            try:
-                with urllib.request.urlopen(url + "/health", timeout=4) as r:
-                    info = json.loads(r.read(4096).decode("utf-8", "replace"))
-            except Exception:
-                pass
+            info = _http_json(url + "/health", timeout=4)
             cur = (info or {}).get("voice") or ""
             if cur == voice_id:
                 self.say("[voices] сервер уже на голосе: %s" % voice_id)
@@ -769,12 +784,13 @@ class Launcher(ui_modern.ctk.CTk):
             self.say("[voices] ошибка проверки голоса: %r" % (e,))
 
     def _cloud_up(self) -> bool:
-        """Native Colab bring-up: T4 -> tunnel -> server (no WSL, no vmmem)."""
+        """Colab bring-up: T4 -> tunnel -> bootstrap (scripts, models, voice) -> server."""
         self.say("=== 1/3  Поднимаю Colab T4 (перебор аккаунтов) и туннель (1–3 мин) ===")
         voice = self._job.get("voice") or ""
         exclude = self.active_account if self._failover_pending else 0
         hint = self._preferred_account or (0 if exclude else (self.active_account or self._read_active_account()))
-        res = wc.bringup(hint, voice, log=self.say, exclude=exclude, parallel=True, should_stop=lambda: self.shutdown_request.is_set() or not self.running)
+        res = wc.bringup(hint, voice, log=self.say, exclude=exclude, parallel=True,
+                         should_stop=lambda: self.shutdown_request.is_set() or not self.running)
         if res.get("ok"):
             self.active_account = int(res.get("account") or 0)
             self._failover_pending = False
@@ -839,27 +855,85 @@ class Launcher(ui_modern.ctk.CTk):
         except Exception:  # noqa: BLE001
             return False
 
-    def _watch_cloud(self, url: str, client: subprocess.Popen):
-        """Watch the cloud server; on persistent failure ask _run to fail over."""
+    # ---------- watchdog ----------
+    def _watchdog_tick(self, url: str, client_alive: bool, fails: int,
+                       stopped: bool) -> tuple[str, int]:
+        """One watchdog probe -> (decision, new_fails).
+
+        Pure wrapper around ``watchdog.watchdog_decide``; separated from the
+        thread loop so the state transitions can be unit-tested without a
+        network (see voice/tools/smoke_watchdog.py).  For cloud/auto URLs a
+        dead server OR a dead tunnel counts as failure: the T4 may have been
+        stopped by Colab for inactivity, or the SSH tunnel may have dropped.
+        """
+        health_ok = self._health_ok(url)
+        tunnel_ok = True
+        if url == CLOUD_URL:
+            try:
+                tunnel_ok = wc.tunnel_listening(CLOUD_PORT)
+            except Exception:  # noqa: BLE001
+                tunnel_ok = False
+        decision = watchdog.watchdog_decide(health_ok, tunnel_ok, client_alive,
+                                            fails, stopped,
+                                            fail_threshold=WATCHDOG_FAIL_THRESHOLD)
+        if decision == watchdog.DEC_OK:
+            self._last_health_ok = time.time()
+            return decision, 0
+        if decision == watchdog.DEC_WAIT:
+            return decision, fails + 1
+        if decision == watchdog.DEC_FAILOVER:
+            return decision, fails + 1
+        return decision, fails
+
+    def _watch_cloud(self, url: str, client: subprocess.Popen, gen: int = 0):
+        """Watch the cloud server; on persistent failure ask _run to fail over.
+
+        Colab T4 runtimes are killed after ~10–30 min of inactivity or can drop
+        at any time.  The watchdog probes /health + the SSH tunnel every
+        WATCHDOG_INTERVAL seconds; after WATCHDOG_FAIL_THRESHOLD consecutive dead
+        probes it sets ``failover_request`` -> ``_run`` kills the tunnel, marks
+        the account as failed (cooldown) and brings up a NEW T4, trying the
+        other accounts first, then re-syncs models/voice and restarts the
+        client.  A user Stop is never overridden.  Client-process crashes are
+        left to ``_run``'s bounded restart logic (``_wait_client`` notices the
+        exit immediately), so the two paths never fight over the client.
+        """
         fails = 0
-        while self.running and not self.shutdown_request.is_set():
-            time.sleep(3.0)
-            if not self.running or self.shutdown_request.is_set():
+        while True:
+            if gen != self._watch_gen or not self.running or self.shutdown_request.is_set():
                 return
-            if client.poll() is not None:
+            # sleep in small slices so Stop / a new client session reacts immediately
+            t0 = time.time()
+            while time.time() - t0 < WATCHDOG_INTERVAL:
+                if gen != self._watch_gen or not self.running or self.shutdown_request.is_set():
+                    return
+                time.sleep(0.25)
+            if gen != self._watch_gen or not self.running or self.shutdown_request.is_set():
                 return
-            if self._health_ok(url):
-                fails = 0
+            alive = client.poll() is None
+            decision, fails = self._watchdog_tick(url, alive, fails,
+                                                  stopped=self.shutdown_request.is_set() or not self.running)
+            if decision == watchdog.DEC_OK:
                 continue
-            fails += 1
-            self.say(f"[watch] Colab не отвечает ({fails}/{HEALTH_FAILS_BEFORE_SWITCH})…")
-            if fails >= HEALTH_FAILS_BEFORE_SWITCH:
-                self.say("[watch] Colab-сервер перестал отвечать — переключаюсь на другой аккаунт")
-                self.failover_request.set()
+            if decision == watchdog.DEC_WAIT:
+                self.say("[watch] сервер Colab не ответил (%d/%d)…" % (fails, WATCHDOG_FAIL_THRESHOLD))
+                continue
+            if decision == watchdog.DEC_STOP:
                 return
+            if decision == watchdog.DEC_CLIENT_DEAD:
+                # _wait_client sees poll() immediately and _run restarts the
+                # client (bounded by CLIENT_MAX_RESTARTS) or fails over.
+                return
+            if gen != self._watch_gen:
+                return
+            # DEC_FAILOVER: server or tunnel is gone (not a user stop)
+            self.say("[watch] сервер Colab потерян (health/tunnel, %d/%d) — ищу новый T4…"
+                     % (fails, WATCHDOG_FAIL_THRESHOLD))
+            self.failover_request.set()
+            return
 
     def add_account(self):
-        """Open a browser OAuth flow to sign in one more Google account (native Windows)."""
+        """Open a browser OAuth flow to sign in one more Google account."""
         if self.account_adding:
             return
         self.account_adding = True
@@ -867,21 +941,59 @@ class Launcher(ui_modern.ctk.CTk):
         self.q.put(("status", "Добавляю Google-аккаунт…"))
         threading.Thread(target=self._add_account_worker, daemon=True).start()
 
+    def _login_python(self) -> str:
+        """Interpreter that can run tools/login_helper.py (colab_cli + google-auth).
+
+        Prefer the interpreter that actually has colab_cli/keyring/google-auth
+        installed: the bundled runtime (packaged build), the legacy pycolab
+        venv (dev checkout), or the current interpreter.  ``wc.python_for_colab``
+        already encodes that order; verify the imports before using it.
+        """
+        cands = [wc.python_for_colab(), sys.executable, PYCOLAB_PY]
+        for rel in ((("runtime", "python", "python.exe"), ("runtime", "python", "Scripts", "python.exe"))
+                    if os.name == "nt" else
+                    (("runtime", "python", "bin", "python3"), ("runtime", "python", "bin", "python"))):
+            cands.append(os.path.join(WS, *rel))
+
+        def can_import(py: str) -> bool:
+            try:
+                r = subprocess.run([py, "-c", "import colab_cli, keyring, google_auth_oauthlib"],
+                                   capture_output=True, timeout=20, **_hidden_kwargs())
+                return r.returncode == 0
+            except Exception:  # noqa: BLE001
+                return False
+
+        seen = set()
+        for py in cands:
+            if not py or py in seen or not os.path.isfile(py):
+                continue
+            seen.add(py)
+            if can_import(py):
+                return py
+        return wc.python_for_colab()
+
     def _add_account_worker(self):
         proc = None
         try:
-            if not os.path.isfile(PYCOLAB_PY):
-                self.say("[login] не найден встроенный colab-cli: %s" % PYCOLAB_PY)
+            py = self._login_python()
+            if not os.path.isfile(LOGIN_HELPER):
+                self.say("[login] не найден login_helper: %s" % LOGIN_HELPER)
+                self.q.put(("status", "Вход в Google недоступен"))
+                return
+            if not os.path.isfile(py):
+                self.say("[login] не найден python для входа (colab-cli / google-auth): %s" % py)
                 self.q.put(("status", "colab-cli не установлен"))
                 return
             n = wc.next_account_number()
             port = 18765 + int(n)  # one loopback port per account slot
             self.say(f"=== Добавляю Colab-аккаунт №{n}: открою браузер с входом Google ===")
+            self.say(f"[login] python: {py}")
             proc = subprocess.Popen(
-                [PYCOLAB_PY, "-u", WIN_LOGIN, "--account", str(n), "--port", str(port), "--wait", "600"],
+                [py, "-u", LOGIN_HELPER, "--account", str(n), "--port", str(port), "--wait", "600"],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                 env=dict(os.environ, PYTHONIOENCODING="utf-8"), **_hidden_kwargs())
             self.login_proc = proc
+            self._kill_login = False
             import webbrowser
             url = None
             opened = False
@@ -922,9 +1034,10 @@ class Launcher(ui_modern.ctk.CTk):
     def _local_up(self) -> bool:
         self.say("=== Локальный сервер на GPU этого ПК ===")
         env = dict(os.environ)
-        voice = self._job.get("voice") or ""
+        voice = self._job.get("voice") or voices.default_voice() or ""
         if voice:
             env["RVC_VOICE"] = voice
+            env["RVC_BOOT_VOICE"] = voice
             self.say("[local] голос: %s" % voice)
         up = subprocess.Popen(
             [sys.executable, "-u", LOCAL_UP],
@@ -934,6 +1047,17 @@ class Launcher(ui_modern.ctk.CTk):
         self._pump(up, "[local]")
         rc = up.wait()
         return rc == 0
+
+    def _rust_client_path(self) -> str:
+        """Path of the Rust client binary for this OS (dev target or runtime/bin)."""
+        for p in (
+            RUST_CLIENT,
+            os.path.join(WS, "runtime", "bin", "rvc-client.exe" if os.name == "nt" else "rvc-client"),
+            os.path.join(HERE, "rvc-client.exe" if os.name == "nt" else "rvc-client"),
+        ):
+            if os.path.isfile(p):
+                return p
+        return ""
 
     def _start_client(self, url: str) -> subprocess.Popen:
         self.say("=== Запускаю потоковый клиент (микрофон → сервер → кабель) ===")
@@ -945,7 +1069,8 @@ class Launcher(ui_modern.ctk.CTk):
         self.say(f"Громкость голоса (в кабель): {int(round(vol_f * 100))}%")
         # live control file: client polls it and applies gain/gate/buffer on the fly
         self._push_client_control(user_settings.normalize(self._job | {"mode": "auto"}))
-        if os.path.isfile(RUST_CLIENT):
+        rust = self._rust_client_path()
+        if rust:
             # Lightweight Rust client: ~10 MB RAM vs ~100 MB for the Python one.
             env = dict(os.environ)
             env.update({
@@ -959,9 +1084,9 @@ class Launcher(ui_modern.ctk.CTk):
                 "RVC_MONITOR_THRU": "1" if self._job.get("monitor") else "0",
                 "RVC_CONTROL_FILE": self.control_path,
             })
-            self.say("Клиент: rvc-client.exe (Rust, ~10 МБ ОЗУ)")
+            self.say("Клиент: %s (Rust, ~10 МБ ОЗУ)" % os.path.basename(rust))
             proc = subprocess.Popen(
-                [RUST_CLIENT], env=env,
+                [rust], env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                 **(_hidden_kwargs()))
         else:
@@ -990,17 +1115,44 @@ class Launcher(ui_modern.ctk.CTk):
                 proc.kill()
             except Exception:  # noqa: BLE001
                 pass
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'client_rvc|rvc-client-rs|rvc-client\\.exe' } | "
-             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
-            capture_output=True, **(_hidden_kwargs()))
+        # Kill stray client processes of THIS app only (a previous client that
+        # survived a crash).  Never touch another app's client (e.g. the legacy
+        # rvc-cloud install or a second VirtualLive copy): the command line
+        # must reference our voice/ dir or our runtime/bin/rvc-client.
+        try:
+            if os.name == "nt":
+                here = os.path.abspath(HERE)
+                run_bin = os.path.join(os.path.abspath(WS), "runtime", "bin", "rvc-client")
+                ps = (
+                    "$h = %s; $r = %s; "
+                    "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
+                    "($_.CommandLine -like ('*' + $h + '*') -or $_.CommandLine -like ('*' + $r + '*')) -and "
+                    "$_.CommandLine -match 'client_rvc|rvc-client' } | "
+                    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+                ) % ("'" + here.replace("'", "''") + "'", "'" + run_bin.replace("'", "''") + "'")
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                               capture_output=True, **(_hidden_kwargs()))
+            else:
+                import re as _re
+                here = os.path.abspath(HERE)
+                run_bin = os.path.join(os.path.abspath(WS), "runtime", "bin", "rvc-client")
+                pat = "%s.*(client_rvc|rvc-client)|%s" % (_re.escape(here), _re.escape(run_bin))
+                subprocess.run(["pkill", "-f", pat], capture_output=True, timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
 
-    def _wait_client(self, client: subprocess.Popen, watch_cloud: bool):
-        """Pump client output while watching the Colab server for failures."""
+    def _wait_client(self, client: subprocess.Popen, watch_cloud: bool, gen: int = 0):
+        """Pump client output while watching the server; recover automatically.
+
+        Colab T4 runtimes can die from inactivity or network drops.  While the
+        cloud server is in use, ``_watch_cloud`` probes /health + the tunnel; if
+        the server/tunnel is gone it sets ``failover_request`` so ``_run`` brings
+        up a NEW T4 (trying the other accounts first).  A client exit is handled
+        by ``_run``'s bounded restart.  Nothing reconnects after a user Stop.
+        """
         import threading as _th
         if watch_cloud and AUTOSWITCH:
-            _th.Thread(target=self._watch_cloud, args=(CLOUD_URL, client), daemon=True).start()
+            _th.Thread(target=self._watch_cloud, args=(CLOUD_URL, client, gen), daemon=True).start()
 
         def pump():
             self._pump(client, "[voice]")
@@ -1036,7 +1188,10 @@ class Launcher(ui_modern.ctk.CTk):
             use_local = mode == "local" or bool(self._job.get("prefer_local"))
             failover_rounds = 0
             last_failover_ts = 0.0
+            client_restarts = 0
+            reuse_server = False
             while self.running and not self.shutdown_request.is_set():
+                self._watch_gen += 1
                 self.failover_request.clear()
                 restart_all = self.restart_all_request.is_set()
                 self.restart_all_request.clear()
@@ -1054,17 +1209,26 @@ class Launcher(ui_modern.ctk.CTk):
                     failover_rounds = 0
                     self._preferred_account = 0
                     self._failover_pending = False
+                    self._cloud_rounds = 0
+                    reuse_server = False
                     try:
                         wc.kill_tunnel(CLOUD_PORT)
                     except Exception:  # noqa: BLE001
                         pass
                 url = None
                 on_cloud = False
-                if use_local:
+                if reuse_server and self.active_url and self._health_ok(self.active_url):
+                    # client-only restart: the server is still alive, do not
+                    # re-run bring-up/session checks, just start the client again
+                    url = self.active_url
+                    on_cloud = url == CLOUD_URL
+                    reuse_server = False
+                elif use_local:
                     ui_modern.set_status(self, "Поднимаю локальный сервер на GPU…", "run")
                     if self._local_up():
                         url = LOCAL_URL
                         self.active_url = LOCAL_URL
+                    reuse_server = False
                 else:
                     if not self.active_account:
                         self.active_account = self._read_active_account()
@@ -1073,6 +1237,7 @@ class Launcher(ui_modern.ctk.CTk):
                     if self._cloud_up():
                         url = self.active_url or CLOUD_URL
                         on_cloud = True
+                        self._cloud_rounds = 0
                         ui_modern.set_status(
                             self, f"Голос работает (Colab, аккаунт {self.active_account or '?'})", "ok")
                     else:
@@ -1115,41 +1280,86 @@ class Launcher(ui_modern.ctk.CTk):
                 if not on_cloud:
                     ui_modern.set_status(self, "Голос работает (локальная GPU)", "ok")
                 client = self._start_client(url)
-                self._wait_client(client, watch_cloud=on_cloud)
+                client_started = time.time()
+                self._watchdog_fails = 0
+                self._wait_client(client, watch_cloud=on_cloud, gen=self._watch_gen)
+                ran = time.time() - client_started
                 if self.shutdown_request.is_set() or not self.running:
                     return
                 if self.restart_client_request.is_set():
                     self.restart_client_request.clear()
-                    self.say("[settings] клиент перезапущен с новыми настройками")
+                    # client-only restart (device/monitor/sensitivity changed):
+                    # reuse the live server instead of re-running bring-up.
+                    reuse_server = True
+                    self.say("[settings] клиент перезапущен с новыми настройками (сервер жив)")
                     continue
                 if self.restart_all_request.is_set():
                     self.say("[mode] переключаю режим…")
                     continue
                 if self.failover_request.is_set():
                     # The Colab runtime or tunnel died. Drop the dead tunnel and
-                    # try the next account; the old one is put on a cooldown.
+                    # try another account; the old one is put on a cooldown.
                     now = time.time()
                     if now - last_failover_ts > 900:
                         failover_rounds = 0  # a long healthy run resets the counter
                     last_failover_ts = now
                     failover_rounds += 1
-                    if failover_rounds > 3:
+                    dead_account = self.active_account
+                    if dead_account:
+                        try:
+                            wc.mark_failed(dead_account, 300)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    try:
+                        wc.kill_tunnel(CLOUD_PORT)
+                    except Exception as exc:  # noqa: BLE001
+                        self.say("[watch] не удалось закрыть старый туннель: %r" % (exc,))
+                    if on_cloud:
+                        self._cloud_rounds += 1
+                    self.say("=== Сервер Colab потерян — ищу новый T4 (попытка %d/%d) ==="
+                             % (failover_rounds, CLOUD_MAX_ROUNDS))
+                    client_restarts = 0
+                    reuse_server = False
+                    # Prefer another account on the next bring-up.
+                    self._failover_pending = True
+                    if failover_rounds > CLOUD_MAX_ROUNDS:
+                        # Do not spin forever: fall back to the local GPU in auto
+                        # mode, stop in cloud-only mode.
                         if cloud_only:
                             self._fail("Colab-сессия нестабильна. Переключи режим на «Авто» или «Локально».")
                             return
                         self.say("[watch] слишком много переключений — перехожу на локальную GPU")
+                        self._failover_pending = False
                         use_local = True
+                        failover_rounds = 0
+                        self._preferred_account = 0
                         continue
-                    self.say(f"[watch] Colab упал — переключаюсь на другой аккаунт (попытка {failover_rounds}/3)")
-                    try:
-                        if self.active_account:
-                            wc.mark_failed(self.active_account, 300)
-                        wc.kill_tunnel(CLOUD_PORT)
-                    except Exception as exc:  # noqa: BLE001
-                        self.say("[watch] не удалось закрыть старый туннель: %r" % (exc,))
-                    self._failover_pending = True
+                    delay = watchdog.backoff_delay(failover_rounds - 1, base=3.0, cap=20.0)
+                    self.say("[watch] пауза %.0f с перед новым подъёмом T4…" % delay)
+                    t0 = time.time()
+                    while time.time() - t0 < delay:
+                        if self.shutdown_request.is_set() or not self.running:
+                            return
+                        time.sleep(0.25)
                     continue
                 if self.running:
+                    # The client exited on its own while the server is still
+                    # healthy (device unplugged, client crash, audio error):
+                    # restart it automatically with a bounded retry count.
+                    restarts = client_restarts
+                    action = watchdog.client_restart_decide(
+                        ran, restarts, self.shutdown_request.is_set() or not self.running,
+                        max_restarts=CLIENT_MAX_RESTARTS, min_uptime=MIN_CLIENT_UPTIME)
+                    if action == watchdog.RESTART:
+                        if ran >= MIN_CLIENT_UPTIME:
+                            restarts = 0
+                        client_restarts = restarts + 1
+                        self.say("=== Клиент завершился (работал %.0f с) — перезапускаю (%d/%d) ==="
+                                 % (ran, client_restarts, CLIENT_MAX_RESTARTS))
+                        ui_modern.set_status(self, "Клиент перезапускается…", "run")
+                        reuse_server = True
+                        time.sleep(1.0)
+                        continue
                     self.say("[!] Клиент завершился.")
                     self._fail("Клиент остановился")
                 return
@@ -1182,6 +1392,38 @@ class Launcher(ui_modern.ctk.CTk):
         self.account_adding = False
         ui_modern.set_status(self, "Остановлено", "info")
 
+    def shutdown(self):
+        """Остановить всё, сохранить настройки, закрыть лог (вызывает оболочка)."""
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        self.shutdown_request.set()
+        try:
+            if self._save_timer is not None:
+                try:
+                    self.after_cancel(self._save_timer)
+                except Exception:  # noqa: BLE001
+                    pass
+                self._save_timer = None
+            self._save_settings_now()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        # The tunnel is local transport: close it when this tab shuts down.
+        # The remote Colab T4 session itself is NOT stopped here (it may be
+        # shared with the Face Swap tab and is released by Colab on timeout).
+        try:
+            wc.kill_tunnel(CLOUD_PORT)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._log_file.close()
+        except Exception:
+            pass
+
     def _load_mode(self, mode: str):
         """Set the connection mode from CLI flags (persisted too)."""
         label = {"auto": "Авто", "cloud": "Colab T4", "local": "Локально"}.get(mode, "Авто")
@@ -1194,40 +1436,58 @@ class Launcher(ui_modern.ctk.CTk):
         self._schedule_save()
 
     def _on_close(self):
+        self.shutdown()
         try:
-            if self._save_timer is not None:
-                try:
-                    self.after_cancel(self._save_timer)
-                except Exception:  # noqa: BLE001
-                    pass
-            self._save_settings_now()
-            self.stop()
-        finally:
-            try:
-                self._log_file.close()
-            except Exception:
-                pass
             self.destroy()
+        except Exception:  # noqa: BLE001
+            pass
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
+    """Standalone launcher: python voice/voice_tab.py [--autostart ...]."""
     import argparse
 
-    ap = argparse.ArgumentParser(description="RVC Voice Changer launcher")
+    ap = argparse.ArgumentParser(description="VirtualLive — голос (RVC v2)")
     ap.add_argument("--autostart", action="store_true", help="start the voice immediately on launch")
     ap.add_argument("--local", action="store_true", help="use the local GPU server (skip Colab)")
     ap.add_argument("--cloud", action="store_true", help="use Colab T4 only (no local fallback)")
     ap.add_argument("--monitor", action="store_true", help="also play the converted voice to the default output (hear yourself)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    app = Launcher()
+    ui_modern.apply_theme()
+    root = ctk.CTk(fg_color=ui_modern.BG)
+    root.title("VirtualLive — голос")
+    root.geometry("1120x860")
+    root.minsize(1000, 740)
+    try:
+        icon = os.path.join(HERE, "rvc.ico")
+        if os.path.isfile(icon):
+            root.iconbitmap(default=icon)
+    except Exception:  # noqa: BLE001
+        pass
+    tab = VoiceTab(root)
+    tab.pack(fill="both", expand=True)
+
+    def _close():
+        tab.shutdown()
+        try:
+            root.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+
+    root.protocol("WM_DELETE_WINDOW", _close)
     if args.local:
-        app._load_mode("local")
+        tab._load_mode("local")
     if args.cloud:
-        app._load_mode("cloud")
+        tab._load_mode("cloud")
     if args.monitor:
-        app.monitor_var.set(True)
-        app._apply_live_settings()
+        tab.monitor_var.set(True)
+        tab._apply_live_settings()
     if args.autostart:
-        app.after(800, app.start)
-    app.mainloop()
+        root.after(800, tab.start)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

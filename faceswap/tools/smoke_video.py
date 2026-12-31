@@ -117,7 +117,7 @@ def main() -> int:
     a = ap.parse_args()
 
     print("providers:", provider_label(pick_providers()))
-    clip = os.path.join(SAMPLES_DIR, "video_test.mp4")
+    clip = os.path.join(OUTPUTS_DIR, "smoke_video_clip.mp4")
     n_expected = make_clip(a.target, clip, a.seconds, a.fps)
     print(f"clip: {clip} frames={n_expected}")
 
@@ -171,6 +171,10 @@ def main() -> int:
     if not ok:
         print("FAIL: verification failed")
         return 1
+    try:
+        os.remove(clip)
+    except OSError:
+        pass
     print("PASS")
     return 0
 

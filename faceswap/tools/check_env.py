@@ -12,8 +12,9 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
 
 from engine import (  # noqa: E402
-    BUFFALO_DIR, OUTPUTS_DIR, SAMPLES_DIR, SWAPPER_PATH, available_providers,
-    find_ffmpeg, pick_providers, provider_label,
+    BUFFALO_DIR, MODELS_DIR, OUTPUTS_DIR, SAMPLES_DIR, SWAPPER_PATH,
+    available_providers, find_ffmpeg, pick_providers, provider_label,
+    resolve_buffalo_dir,
 )
 
 EXPECTED = {
@@ -27,8 +28,9 @@ def main() -> int:
     print("Python:", sys.version.split()[0], "|", sys.executable)
     print("Providers available:", available_providers())
     print("Providers selected :", provider_label(pick_providers()))
-    if not any("DmlExecutionProvider" in str(p) or "CUDAExecutionProvider" in str(p)
-               for p in pick_providers()):
+    chosen = [str(p[0] if isinstance(p, (tuple, list)) else p) for p in pick_providers()]
+    if not any(("DmlExecutionProvider" in p or "CUDAExecutionProvider" in p
+                or "CoreMLExecutionProvider" in p) for p in chosen):
         print("WARN: ускорение недоступно, будет CPU (медленно)")
     try:
         import insightface, cv2, numpy, PIL, customtkinter
@@ -48,8 +50,11 @@ def main() -> int:
     print("ffmpeg:", ff or "NOT FOUND (video will be mp4v without audio)")
     if not ff:
         ok = False
-    missing = [n for n in ("det_10g.onnx", "w600k_r50.onnx") if not os.path.isfile(os.path.join(BUFFALO_DIR, n))]
-    print("buffalo_l dir:", BUFFALO_DIR, "| missing:", missing or "none")
+    bdir = resolve_buffalo_dir(MODELS_DIR)
+    missing = [n for n in ("det_10g.onnx", "w600k_r50.onnx")
+               if not (bdir and os.path.isfile(os.path.join(bdir, n)))]
+    print("models dir:", MODELS_DIR)
+    print("buffalo_l dir:", bdir or BUFFALO_DIR, "| missing:", missing or "none")
     print("inswapper:", SWAPPER_PATH, os.path.getsize(SWAPPER_PATH) if os.path.isfile(SWAPPER_PATH) else "MISSING")
     if missing or not os.path.isfile(SWAPPER_PATH):
         ok = False

@@ -1,0 +1,521 @@
+name: Release
+
+# Builds VirtualLive installers/packages and attaches them to the GitHub Release.
+#
+# Triggers:
+#   * push of a tag like v1.0.0
+#   * manual run (workflow_dispatch) from the Actions tab
+#
+# What it uploads (Release assets):
+#   Windows : VirtualLive-Setup-<ver>.exe
+#   Linux   : VirtualLive-<ver>-linux-x64.tar.gz, VirtualLive-<ver>-linux-amd64.deb
+#   macOS   : VirtualLive-<ver>-macos-arm64.dmg / .zip, VirtualLive-<ver>-macos-x64.dmg / .zip
+#   All     : SHA256SUMS.txt (merged from every platform job)
+#
+# It NEVER touches other release assets: vl-base-models.zip and voice-demo.zip are
+# uploaded manually by the maintainer, and softprops/action-gh-release is used
+# without `files` deletion / overwrite flags so existing assets are preserved.
+#
+# Notes / caveats:
+#   * macOS x64 is built on macos-15-intel (the current Intel runner label).
+#     If that label is unavailable, the job is allowed to fail without failing
+#     the whole release; arm64 + Linux + Windows still publish.
+#   * The bundled runtime is python-build-standalone 3.11.18 (20261215,
+#     install_only). Packages are installed from packaging/requirements/*.txt;
+#     google-colab-cli 0.8.1 declares Python >= 3.12 in metadata, so it is
+#     installed with --ignore-requires-python (pure-Python, verified on 3.11).
+#   * No models / voices / accounts are bundled. vl-base-models.zip and
+#     voice-demo.zip are separate release assets uploaded by the maintainer.
+#   * Builds are unsigned except an ad-hoc macOS codesign; Windows SmartScreen
+#     will warn until the project has a code-signing certificate.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (without leading v). Defaults to the tag or '1.0.0'"
+        required: false
+        default: ""
+      upload:
+        description: "Upload assets to the GitHub Release (true/false)"
+        required: false
+        default: "true"
+      macos_x64:
+        description: "Also build macOS x64 (macos-15-intel)"
+        required: false
+        default: "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep in sync with packaging/requirements/*.txt and the docs.
+  PBS_TAG: "20261215"
+  PY_VERSION: "3.11.18"
+  RVC_CRATE: "voice/rvc-client-rs"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Windows: runtime + launcher + Inno Setup installer
+  # ---------------------------------------------------------------------------
+  windows:
+    name: Windows installer (x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.inputs.version }}"
+          if (-not $v) { $v = "${{ github.ref_name }}" }
+          $v = $v -replace '^v', ''
+          if (-not $v -or $v -eq 'main') { $v = '1.0.0' }
+          "version=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          Write-Host "Version: $v"
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $cands = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ }
+          if (-not $cands) { throw "ISCC.exe not found after choco install" }
+          $iscc = $cands[0]
+          Write-Host "ISCC: $iscc"
+          "$iscc" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "ISCC_PATH=$iscc" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Rust toolchain (for rvc-client and launcher)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            voice/rvc-client-rs
+            packaging/launcher-rs
+
+      - name: Stage runtime (Python 3.11.18 + pip deps + rvc-client.exe)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File packaging/windows/stage-runtime.ps1 -RuntimeDir runtime
+
+      - name: Smoke-test runtime imports
+        shell: pwsh
+        run: |
+          $py = "runtime\python\python.exe"
+          & $py -c "import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface, cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm, keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli; import onnxruntime as ort; print('providers:', ort.get_available_providers()); assert any('CPU' in p for p in ort.get_available_providers()); print('RUNTIME_IMPORTS_OK')"
+          if ($LASTEXITCODE -ne 0) { throw "runtime import smoke failed" }
+          & $py -c "import sys; sys.path.insert(0, '.'); import vl.paths as p; print('runtime_python:', p.runtime_python()); assert p.runtime_has_bundled()"
+
+      - name: Build installer (stage dist + launcher + ISCC)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File packaging/windows/build.ps1 -Clean -Iscc "$env:ISCC_PATH"
+
+      - name: Verify installer exists
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $setup = Get-ChildItem dist -Filter "VirtualLive-Setup-*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $setup) { throw "Installer not produced" }
+          $want = Join-Path "dist" "VirtualLive-Setup-$ver.exe"
+          if ($setup.FullName -ne (Join-Path (Get-Location) $want)) { Move-Item -Force $setup.FullName $want }
+          Get-ChildItem dist -Filter "VirtualLive-Setup-*.exe" | Format-Table Name, Length
+          Get-FileHash -Algorithm SHA256 $want | Format-List
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup
+          path: dist/VirtualLive-Setup-${{ steps.ver.outputs.version }}.exe
+          if-no-files-found: error
+
+      - name: Publish Windows asset to Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.upload == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.ver.outputs.version) }}
+          name: VirtualLive ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: dist/VirtualLive-Setup-${{ steps.ver.outputs.version }}.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # Linux: tar.gz + .deb
+  # ---------------------------------------------------------------------------
+  linux:
+    name: Linux packages (x64)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -n "$v" ] || v="${{ github.ref_name }}"
+          v="${v#v}"
+          case "$v" in ""|main) v="1.0.0";; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libasound2-dev libssl-dev \
+            libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 \
+            libxcb1 libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 \
+            dpkg-dev fakeroot
+          # tkinter is bundled in python-build-standalone; no system python needed.
+
+      - name: Rust toolchain (rvc-client)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: voice/rvc-client-rs
+
+      - name: Stage runtime (Python 3.11.18 + pip deps + rvc-client)
+        run: bash packaging/stage-runtime-unix.sh --repo "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test runtime imports
+        run: |
+          runtime/python/bin/python3 - <<'PY'
+          import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface
+          import cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm
+          import keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli
+          import onnxruntime as ort
+          print("providers:", ort.get_available_providers())
+          assert any("CPU" in p for p in ort.get_available_providers())
+          import sys; sys.path.insert(0, ".")
+          import vl.paths as p
+          assert p.runtime_has_bundled(), p.runtime_python()
+          print("RUNTIME_IMPORTS_OK")
+          PY
+          runtime/bin/rvc-client --help >/dev/null 2>&1 || true
+
+      - name: Build tar.gz and .deb
+        run: bash packaging/linux/build.sh --version "${{ steps.ver.outputs.version }}" --outdir dist --repo "$GITHUB_WORKSPACE"
+
+      - name: Verify artifacts
+        run: |
+          ls -lh dist/
+          test -f "dist/VirtualLive-${{ steps.ver.outputs.version }}-linux-x64.tar.gz"
+          test -f "dist/VirtualLive-${{ steps.ver.outputs.version }}-linux-amd64.deb"
+          tar -tzf "dist/VirtualLive-${{ steps.ver.outputs.version }}-linux-x64.tar.gz" | head -20
+          dpkg-deb --info "dist/VirtualLive-${{ steps.ver.outputs.version }}-linux-amd64.deb"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/VirtualLive-*-linux-x64.tar.gz
+            dist/VirtualLive-*-linux-amd64.deb
+          if-no-files-found: error
+
+      - name: Publish Linux assets to Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.upload == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.ver.outputs.version) }}
+          name: VirtualLive ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/VirtualLive-${{ steps.ver.outputs.version }}-linux-x64.tar.gz
+            dist/VirtualLive-${{ steps.ver.outputs.version }}-linux-amd64.deb
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # macOS arm64: .app + .zip + .dmg
+  # ---------------------------------------------------------------------------
+  macos-arm64:
+    name: macOS arm64 (dmg + zip)
+    runs-on: macos-14
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -n "$v" ] || v="${{ github.ref_name }}"
+          v="${v#v}"
+          case "$v" in ""|main) v="1.0.0";; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
+      - name: Rust toolchain (rvc-client)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: voice/rvc-client-rs
+
+      - name: Stage runtime (Python 3.11.18 arm64 + pip deps + rvc-client)
+        run: bash packaging/stage-runtime-unix.sh --repo "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test runtime imports
+        run: |
+          runtime/python/bin/python3 - <<'PY'
+          import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface
+          import cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm
+          import keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli
+          import onnxruntime as ort
+          print("providers:", ort.get_available_providers())
+          import sys; sys.path.insert(0, ".")
+          import vl.paths as p
+          assert p.runtime_has_bundled(), p.runtime_python()
+          print("RUNTIME_IMPORTS_OK")
+          PY
+          file runtime/python/bin/python3 runtime/bin/rvc-client
+
+      - name: Build app bundle + zip + dmg
+        run: bash packaging/macos/build.sh --version "${{ steps.ver.outputs.version }}" --outdir dist --repo "$GITHUB_WORKSPACE"
+
+      - name: Verify artifacts
+        run: |
+          ls -lh dist/
+          test -f "dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-arm64.dmg"
+          test -f "dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-arm64.zip"
+          hdiutil imageinfo "dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-arm64.dmg" | head -20
+
+      - name: Upload macOS arm64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: |
+            dist/VirtualLive-*-macos-arm64.dmg
+            dist/VirtualLive-*-macos-arm64.zip
+          if-no-files-found: error
+
+      - name: Publish macOS arm64 assets to Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.upload == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.ver.outputs.version) }}
+          name: VirtualLive ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-arm64.dmg
+            dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-arm64.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # macOS x64 (Intel): .app + .zip + .dmg — macos-15-intel; non-blocking.
+  # ---------------------------------------------------------------------------
+  macos-x64:
+    name: macOS x64 (Intel; optional)
+    runs-on: macos-15-intel
+    continue-on-error: true
+    timeout-minutes: 75
+    if: github.event_name == 'push' || github.event.inputs.macos_x64 != 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -n "$v" ] || v="${{ github.ref_name }}"
+          v="${v#v}"
+          case "$v" in ""|main) v="1.0.0";; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
+      - name: Rust toolchain (rvc-client)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: voice/rvc-client-rs
+
+      - name: Stage runtime (Python 3.11.18 x86_64 + pip deps + rvc-client)
+        run: bash packaging/stage-runtime-unix.sh --repo "$GITHUB_WORKSPACE"
+
+      - name: Smoke-test runtime imports
+        run: |
+          runtime/python/bin/python3 - <<'PY'
+          import customtkinter, PIL, numpy, scipy, sounddevice, soundfile, requests, insightface
+          import cv2, imageio_ffmpeg, pyvirtualcam, cv2_enumerate_cameras, onnx, skimage, tqdm
+          import keyring, keyrings.alt, google_auth_oauthlib, colab_cli, colab_cli.cli
+          import onnxruntime as ort
+          print("providers:", ort.get_available_providers())
+          import sys; sys.path.insert(0, ".")
+          import vl.paths as p
+          assert p.runtime_has_bundled(), p.runtime_python()
+          print("RUNTIME_IMPORTS_OK")
+          PY
+          file runtime/python/bin/python3 runtime/bin/rvc-client
+
+      - name: Build app bundle + zip + dmg
+        run: bash packaging/macos/build.sh --version "${{ steps.ver.outputs.version }}" --outdir dist --repo "$GITHUB_WORKSPACE" --arch x64
+
+      - name: Verify artifacts
+        run: |
+          ls -lh dist/
+          test -f "dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-x64.dmg"
+          test -f "dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-x64.zip"
+
+      - name: Upload macOS x64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64
+          path: |
+            dist/VirtualLive-*-macos-x64.dmg
+            dist/VirtualLive-*-macos-x64.zip
+          if-no-files-found: error
+
+      - name: Publish macOS x64 assets to Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.upload == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.ver.outputs.version) }}
+          name: VirtualLive ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-x64.dmg
+            dist/VirtualLive-${{ steps.ver.outputs.version }}-macos-x64.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ---------------------------------------------------------------------------
+  # SHA256SUMS: merged from all platform artifacts (jobs that ran)
+  # ---------------------------------------------------------------------------
+  sha256:
+    name: SHA256SUMS.txt
+    needs: [windows, linux, macos-arm64, macos-x64]
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.upload == 'true')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          v="${{ github.event.inputs.version }}"
+          [ -n "$v" ] || v="${{ github.ref_name }}"
+          v="${v#v}"
+          case "$v" in ""|main) v="1.0.0";; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Download Windows artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-setup
+          path: assets-in
+
+      - name: Download Linux artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: assets-in
+
+      - name: Download macOS arm64 artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64
+          path: assets-in
+
+      - name: Download macOS x64 artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-x64
+          path: assets-in
+
+      - name: Build SHA256SUMS.txt
+        run: |
+          mkdir -p out
+          shopt -s nullglob
+          files=(assets-in/VirtualLive-* assets-in/VirtualLive-Setup-*)
+          # de-duplicate (artifacts are extracted flat; keep one of each name)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No artifacts downloaded — nothing to hash" >&2
+            exit 0
+          fi
+          : > out/SHA256SUMS.txt
+          for f in "${files[@]}"; do
+            [ -f "$f" ] || continue
+            b="$(basename "$f")"
+            [ -f "out/$b" ] && continue
+            cp -f "$f" "out/$b"
+          done
+          (cd out && sha256sum VirtualLive-* | sort -k2 > SHA256SUMS.txt)
+          echo "--- SHA256SUMS.txt ---"
+          cat out/SHA256SUMS.txt
+
+      - name: Verify that no pre-existing release asset is touched (report only)
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          tag = os.environ.get("TAG", "")
+          print("Tag:", tag)
+          try:
+              req = urllib.request.Request(f"https://api.github.com/repos/{os.environ.get('REPO')}/releases/tags/{tag}", headers={"User-Agent": "vl-release"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  rel = json.load(r)
+              names = [a["name"] for a in rel.get("assets", [])]
+              print("Existing release assets:", names)
+          except Exception as e:
+              print("Could not list release assets (non-fatal):", e)
+          PY
+        env:
+          TAG: v${{ steps.ver.outputs.version }}
+          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish SHA256SUMS.txt to Release
+        if: hashFiles('out/SHA256SUMS.txt') != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.ver.outputs.version) }}
+          name: VirtualLive ${{ steps.ver.outputs.version }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: out/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
