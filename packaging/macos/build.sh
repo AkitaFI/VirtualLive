@@ -11,7 +11,7 @@
 #   VirtualLive-<ver>-macos-<arch>.dmg   (VirtualLive.app + "Установить VirtualLive.command")
 #
 # Usage:
-#   bash packaging/macos/build.sh [--version 1.0.0] [--outdir dist] [--repo .] [--no-dmg] [--arch arm64|x64]
+#   bash packaging/macos/build.sh [--version 1.1.0] [--outdir dist] [--repo .] [--no-dmg] [--arch arm64|x64]
 #
 # Notes:
 #   * VirtualLive.app/Contents/Resources/app holds the whole app (app.py, vl,
@@ -23,7 +23,7 @@
 #     official pkg from existential.audio and runs installer with admin rights.
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 OUTDIR="dist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NO_DMG=0

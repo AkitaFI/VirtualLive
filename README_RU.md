@@ -54,10 +54,14 @@ SSH-туннеле, а могут считаться локально — без
 - Голоса: демо-голос из релиза, импорт `.zip`/папки (RVC/стандартный экспорт),
   загрузка по прямой ссылке.
 - Обучение собственного голоса на Colab T4 (сбор записей в приложении → датасет
-  → обучение → автоимпорт готового голоса).
+  → обучение → автоимпорт готового голоса). **Прогресс сохраняется на ПК**:
+  если T4 оборвалась или закончилось время, обучение продолжается на новой T4
+  с последнего чекпоинта (см. [обучение](#обучение-своего-голоса)).
 - Автоматическое восстановление: если Colab T4 «уснула» или туннель упал (не по
   кнопке «Стоп»), приложение само поднимает новую T4 и перезапускает клиент —
   см. [автопереподключение](#colab-аккаунты-и-автопереподключение).
+- **MCP-сервер**: ИИ-ассистент может озвучивать текст и конвертировать аудио
+  вашими голосами локально — см. [MCP](#mcp-ии-говорит-вашим-голосом).
 
 **Замена лиц (InsightFace inswapper_128, ONNX)**
 
@@ -74,7 +78,12 @@ SSH-туннеле, а могут считаться локально — без
 
 **Единая оболочка и установка**
 
-- Тёмный интерфейс, три вкладки: **Голос**, **Замена лиц**, **Установка**.
+- Три вкладки: **Голос**, **Замена лиц**, **Установка**.
+- **Два языка: English (по умолчанию) и русский** — переключатель `EN | РУ` в
+  боковой панели; выбор запоминается.
+- Монохромный «стеклянный» дизайн (iOS 26): чёрно-белая палитра, круглые
+  кнопки-пилюли, плавные анимации, прогресс загрузок с процентом, скоростью и
+  оставшимся временем.
 - Вкладка «Установка»: проверка окружения, драйверы, модели, голоса,
   Colab-аккаунты, диагностика — всё скачивается по кнопке, без ручных архивов.
 - Виртуальный кабель: VB-Cable (Windows), BlackHole 2ch (macOS),
@@ -144,8 +153,8 @@ SSH-туннеле, а могут считаться локально — без
 
 | Что | Где | Размер |
 |---|---|---|
-| Базовые модели голоса (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | релиз `v1.0.0`, `vl-base-models.zip` | ~262 МБ |
-| Демо-голос «Amelia» (RVC v2, 48 кГц, TITAN Medium, 216 эпох) | релиз `v1.0.0`, `voice-demo.zip` | ~127 МБ |
+| Базовые модели голоса (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | релиз `v1.1.0`, `vl-base-models.zip` | ~262 МБ |
+| Демо-голос «Amelia» (RVC v2, 48 кГц, TITAN Medium, 216 эпох) | релиз `v1.1.0`, `voice-demo.zip` | ~127 МБ |
 | Модели замены лиц: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (опц.) | HuggingFace / GitHub InsightFace (ссылки в приложении) | ~554 + ~289 + ~366 МБ |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (официальный сайт) | ~1,3 МБ |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (официальный сайт) | ~100 КБ |
@@ -154,11 +163,11 @@ SSH-туннеле, а могут считаться локально — без
 
 ## Установка
 
-Релизы: **https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0**
+Релизы: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 
 ### Windows
 
-1. Скачайте **`VirtualLive-Setup-1.0.0.exe`** и запустите.
+1. Скачайте **`VirtualLive-Setup-1.1.0.exe`** и запустите.
 2. Установщик поставит приложение в `%LOCALAPPDATA%\Programs\VirtualLive`
    (права администратора для самого приложения не нужны; можно выбрать другую
    папку).
@@ -185,14 +194,14 @@ SSH-туннеле, а могут считаться локально — без
 > «Драйверы» → «Установить VB-Cable» (тот же официальный пакет).
 
 **Тихая установка (для автоматизации):**
-`VirtualLive-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
+`VirtualLive-Setup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
 Без задачи `vbcable` драйвер не трогается; с ней — устанавливается, если его
 ещё нет.
 
 ### macOS
 
-1. Скачайте **`VirtualLive-1.0.0-macos-arm64.dmg`** (Apple Silicon) или
-   **`VirtualLive-1.0.0-macos-x64.dmg`** (Intel Mac).
+1. Скачайте **`VirtualLive-1.1.0-macos-arm64.dmg`** (Apple Silicon) или
+   **`VirtualLive-1.1.0-macos-x64.dmg`** (Intel Mac).
 2. Откройте `.dmg` и запустите **«Установить VirtualLive.command»**
    (или перетащите `VirtualLive.app` в `~/Applications`).
    Скрипт скопирует приложение в `~/Applications/VirtualLive.app`, создаст
@@ -206,7 +215,7 @@ SSH-туннеле, а могут считаться локально — без
    установщик от администратора (нужен пароль). BlackHole не входит в сборку.
    После установки выберите **BlackHole 2ch** как устройство вывода голоса в
    VirtualLive и как микрофон — в игре/Discord.
-5. Если нужен только `.zip` — `VirtualLive-1.0.0-macos-<arch>.zip` содержит
+5. Если нужен только `.zip` — `VirtualLive-1.1.0-macos-<arch>.zip` содержит
    `VirtualLive.app` и те же `Установить VirtualLive.command`.
 
 > Сборки macOS подписаны только ad-hoc (`codesign --sign -`) и не нотаризованы.
@@ -214,11 +223,11 @@ SSH-туннеле, а могут считаться локально — без
 
 ### Linux
 
-Основной формат — **`VirtualLive-1.0.0-linux-x64.tar.gz`**:
+Основной формат — **`VirtualLive-1.1.0-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.0.0-linux-x64.tar.gz
-cd VirtualLive-1.0.0-linux-x64
+tar -xzf VirtualLive-1.1.0-linux-x64.tar.gz
+cd VirtualLive-1.1.0-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -233,10 +242,10 @@ cd VirtualLive-1.0.0-linux-x64
 
 Опции: `--no-cable`, `--no-launch`, `--dir DIR`. Root-права не нужны.
 
-**Бонус — `.deb`** (`VirtualLive-1.0.0-linux-amd64.deb`):
+**Бонус — `.deb`** (`VirtualLive-1.1.0-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.0.0-linux-amd64.deb
+sudo apt install ./VirtualLive-1.1.0-linux-amd64.deb
 virtuallive
 ```
 
@@ -357,6 +366,12 @@ NVIDIA также может использоваться CUDA, на macOS — C
 4. Обучение идёт на Colab T4 (нужен вход в Colab-аккаунт); по завершении
    готовый голос автоматически импортируется в библиотеку и появляется в
    списке голосов.
+5. **Продолжение после обрыва.** Чекпоинты обучения сохраняются на вашем ПК
+   (`voice/train_jobs/<job>/ckpt/`). Если T4 завершилась (простой 10–30 минут,
+   лимит времени, сбой сети), приложение само находит другой аккаунт/новую T4,
+   заново поднимает движок и продолжает то же обучение с последнего
+   сохранённого чекпоинта — без потери прогресса и без ваших действий. Кнопка
+   «Отменить обучение» останавливает всё окончательно.
 
 ---
 
@@ -389,6 +404,10 @@ NVIDIA также может использоваться CUDA, на macOS — C
 - **T4 может быть недоступна.** Бесплатные T4 иногда заняты (Colab отвечает
   503/«нет доступных бэкендов»). Приложение честно сообщает об этом, повторяет
   попытки и может переключиться на локальный режим (в «Авто»).
+- **Обучение.** При обрыве T4 во время обучения приложение переподключается
+  на другой аккаунт и продолжает с последнего чекпоинта; прогресс хранится в
+  `voice/train_jobs/<job>/ckpt` на вашем ПК. После завершения обучения голос
+  автоматически появляется в списке голосов.
 - **Условия Google Colab.** Использование Colab регулируется условиями Google
   и лимитами бесплатного тарифа. VirtualLive не обходит ограничения: он лишь
   автоматизирует штатный вход и запуск вашего собственного ноутбука/рантайма
@@ -476,7 +495,7 @@ cd VirtualLive
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip-зависимости + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.0.0.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.1.0.exe
 ```
 
 `stage-runtime.ps1` ставит зависимости в таком порядке:
@@ -494,14 +513,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.0.0 --outdir dist
+bash packaging/linux/build.sh --version 1.1.0 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.0.0 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.1.0 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` собирает Windows, Linux и macOS

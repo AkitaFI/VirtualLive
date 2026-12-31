@@ -131,7 +131,7 @@ appropriate licenses from the rights holders for these models.**
 | **RVC (Retrieval-based Voice Conversion WebUI)** | <https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI> | **MIT** (Copyright © 2023 liujing04, 源文雨, Ftps). VirtualLive does not bundle the RVC training WebUI; training scripts in `voice/train/` are independently written/adapted notebooks that run on Colab. |
 
 `vl-base-models.zip` and `voice-demo.zip` are release assets of
-<https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0>, uploaded by the
+<https://github.com/AkitaFI/VirtualLive/releases/latest>, uploaded by the
 maintainers. They are **not** in git and not inside the installers.
 
 ### 2.3 FFmpeg

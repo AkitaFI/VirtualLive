@@ -10,10 +10,10 @@
 #   VirtualLive-<ver>-linux-amd64.deb    (installs to /opt/virtuallive + /usr/bin/virtuallive)
 #
 # Usage:
-#   bash packaging/linux/build.sh [--version 1.0.0] [--outdir dist] [--repo .] [--skip-tar] [--skip-deb]
+#   bash packaging/linux/build.sh [--version 1.1.0] [--outdir dist] [--repo .] [--skip-tar] [--skip-deb]
 set -euo pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 OUTDIR="dist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SKIP_TAR=0

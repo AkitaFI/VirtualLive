@@ -52,10 +52,14 @@ cloud.
 - Voices: demo voice from the release, `.zip`/folder import (RVC/standard
   export), direct-URL download.
 - Train your own voice on a Colab T4 (recordings → dataset → training →
-  automatic import of the finished voice).
+  automatic import of the finished voice). **Progress is saved on your PC**:
+  if the T4 drops or its time runs out, training resumes from the last
+  checkpoint on a new T4 (see [training](#training-your-own-voice)).
 - Auto-recovery: if the Colab T4 goes idle or the tunnel drops (not because
   you pressed Stop), the app brings up a new T4 and restarts the client on its
   own — see [automatic reconnection](#colab-accounts-and-automatic-reconnection).
+- **MCP server**: an AI assistant can speak text and convert audio with your
+  voices locally — see [MCP](#mcp-let-an-ai-speak-with-your-voice).
 
 **Face swap (InsightFace inswapper_128, ONNX)**
 
@@ -72,8 +76,12 @@ cloud.
 
 **Unified shell and setup**
 
-- Dark UI with three tabs: **Voice** (Голос), **Face swap** (Замена лиц),
-  **Install** (Установка).
+- Three tabs: **Voice**, **Face swap**, **Install**.
+- **Two languages: English (default) and Russian** — an `EN | РУ` switch in the
+  sidebar; the choice is remembered.
+- Monochrome “liquid glass” design (iOS 26): black-and-white palette, round
+  pill buttons, smooth animations, download progress with percent, speed and
+  ETA.
 - The Install tab checks the environment and installs drivers, models, voices
   and Colab accounts — everything is downloaded with one click, no manual
   archives.
@@ -143,8 +151,8 @@ they are downloaded from the Install tab:
 
 | Item | Where | Size |
 |---|---|---|
-| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.0.0`, `vl-base-models.zip` | ~262 MB |
-| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.0.0`, `voice-demo.zip` | ~127 MB |
+| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.1.0`, `vl-base-models.zip` | ~262 MB |
+| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.1.0`, `voice-demo.zip` | ~127 MB |
 | Face-swap models: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (optional) | HuggingFace / GitHub InsightFace (links in the app) | ~554 + ~289 + ~366 MB |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (official site) | ~1.3 MB |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (official site) | ~100 KB |
@@ -153,11 +161,11 @@ they are downloaded from the Install tab:
 
 ## Installation
 
-Releases: **https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0**
+Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 
 ### Windows
 
-1. Download **`VirtualLive-Setup-1.0.0.exe`** and run it.
+1. Download **`VirtualLive-Setup-1.1.0.exe`** and run it.
 2. The installer puts the app into `%LOCALAPPDATA%\Programs\VirtualLive`
    (no admin rights are needed for the app itself; you can choose another
    folder).
@@ -183,14 +191,14 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0**
 > Install tab → Drivers → "Install VB-Cable" (same official package).
 
 **Silent install (automation):**
-`VirtualLive-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
+`VirtualLive-Setup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
 Without the `vbcable` task the driver is not touched; with it, it is installed
 only if not already present.
 
 ### macOS
 
-1. Download **`VirtualLive-1.0.0-macos-arm64.dmg`** (Apple Silicon) or
-   **`VirtualLive-1.0.0-macos-x64.dmg`** (Intel Mac).
+1. Download **`VirtualLive-1.1.0-macos-arm64.dmg`** (Apple Silicon) or
+   **`VirtualLive-1.1.0-macos-x64.dmg`** (Intel Mac).
 2. Open the `.dmg` and run **"Установить VirtualLive.command"** (or drag
    `VirtualLive.app` into `~/Applications`). The script copies the app to
    `~/Applications/VirtualLive.app`, adds a Desktop shortcut and offers to
@@ -204,7 +212,7 @@ only if not already present.
    administrator rights (your password is required). BlackHole is not bundled.
    After that choose **BlackHole 2ch** as the voice output device in
    VirtualLive and as the microphone in your game/Discord.
-5. If you prefer a zip: `VirtualLive-1.0.0-macos-<arch>.zip` contains
+5. If you prefer a zip: `VirtualLive-1.1.0-macos-<arch>.zip` contains
    `VirtualLive.app` and the same `Установить VirtualLive.command`.
 
 > macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized. That
@@ -213,11 +221,11 @@ only if not already present.
 
 ### Linux
 
-The main format is **`VirtualLive-1.0.0-linux-x64.tar.gz`**:
+The main format is **`VirtualLive-1.1.0-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.0.0-linux-x64.tar.gz
-cd VirtualLive-1.0.0-linux-x64
+tar -xzf VirtualLive-1.1.0-linux-x64.tar.gz
+cd VirtualLive-1.1.0-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -232,10 +240,10 @@ cd VirtualLive-1.0.0-linux-x64
 
 Options: `--no-cable`, `--no-launch`, `--dir DIR`. No root required.
 
-**Bonus — `.deb`** (`VirtualLive-1.0.0-linux-amd64.deb`):
+**Bonus — `.deb`** (`VirtualLive-1.1.0-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.0.0-linux-amd64.deb
+sudo apt install ./VirtualLive-1.1.0-linux-amd64.deb
 virtuallive
 ```
 
@@ -356,6 +364,12 @@ face size and enabled enhancements.
 4. Training runs on a Colab T4 (Colab account required); when done, the
    finished voice is imported into the voice library automatically and appears
    in the voice list.
+5. **Resuming after a drop.** Training checkpoints are saved on your PC
+   (`voice/train_jobs/<job>/ckpt/`). If the T4 ends (10–30 min idle, time limit,
+   network failure), the app finds another account / a new T4, sets up the
+   engine again and continues the same training from the last checkpoint — no
+   progress lost and no action needed. The Cancel button stops everything for
+   good.
 
 ---
 
@@ -389,6 +403,10 @@ face size and enabled enhancements.
 - **A T4 may be unavailable.** Free T4s are sometimes busy (Colab returns
   503 / "no available backends"). The app says so honestly, retries, and may
   switch to local mode (in Auto).
+- **Training.** If the T4 drops during training, the app reconnects to another
+  account and resumes from the last checkpoint; progress lives in
+  `voice/train_jobs/<job>/ckpt` on your PC. When training finishes, the voice
+  appears in the voice list automatically.
 - **Google Colab terms.** Using Colab is governed by Google's terms and free
   tier limits. VirtualLive does not circumvent them: it only automates the
   standard sign-in and launching of your own notebook/runtime through the
@@ -476,7 +494,7 @@ runtime is downloaded automatically — python-build-standalone 3.11.18):
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip deps + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.0.0.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.1.0.exe
 ```
 
 `stage-runtime.ps1` installs dependencies in this order:
@@ -494,14 +512,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.0.0 --outdir dist
+bash packaging/linux/build.sh --version 1.1.0 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.0.0 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.1.0 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` builds Windows, Linux and macOS
