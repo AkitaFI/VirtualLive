@@ -38,6 +38,11 @@ import customtkinter as ctk
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+WS = os.path.dirname(HERE)
+if WS not in sys.path:
+    sys.path.insert(0, WS)
+
+from vl import i18n, theme  # noqa: E402
 
 import device_util  # noqa: E402
 import settings as user_settings  # noqa: E402
@@ -47,7 +52,6 @@ import voices  # noqa: E402
 import watchdog  # noqa: E402
 import colab_runtime as wc  # noqa: E402
 
-WS = os.path.dirname(HERE)
 LOGS = os.path.join(HERE, "logs")
 os.makedirs(LOGS, exist_ok=True)
 LAUNCHER_LOG = os.path.join(LOGS, "launcher.log")
@@ -124,8 +128,10 @@ class VoiceTab(ctk.CTkFrame):
     """
 
     def __init__(self, master):
-        super().__init__(master, fg_color=ui_modern.BG, corner_radius=0)
+        super().__init__(master, fg_color=theme.BG, corner_radius=0)
         self.q: queue.Queue[str] = queue.Queue()
+        self._status_pair: tuple[str, str] | None = None
+        self._status_kind = "info"
         self.up_proc: subprocess.Popen | None = None
         self.client_proc: subprocess.Popen | None = None
         self.login_proc: subprocess.Popen | None = None
@@ -180,17 +186,65 @@ class VoiceTab(ctk.CTkFrame):
 
     # ---------- logging ----------
     def say(self, msg: str):
-        """Thread-safe log: UI queue + launcher.log file."""
-        self.q.put(("log", msg))
+        """Thread-safe log: UI queue + launcher.log file.
+
+        Legacy Russian messages are auto-translated to the current language
+        (``i18n.auto``) for the UI; unknown / English lines pass through.
+        """
+        ui_msg = i18n.auto(str(msg))
+        self.q.put(("log", ui_msg))
         try:
-            self._log_file.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+            self._log_file.write("%s %s\n" % (time.strftime("%H:%M:%S"), ui_msg))
             self._log_file.flush()
         except Exception:  # noqa: BLE001
             pass
 
+    def say_tr(self, ru_template: str, *args):
+        """Log a Russian template translated into the current UI language.
+
+        ``say_tr("Голос: %s", vid)`` prints "Voice: x" in EN mode and
+        "Голос: x" in RU mode.  Never raises on formatting errors.
+        """
+        try:
+            msg = i18n.trf(ru_template, *args) if args else i18n.tr(ru_template)
+        except Exception:  # noqa: BLE001
+            msg = ru_template
+        self.say(msg)
+
+    def _status(self, ru: str, en: str, kind: str = "info") -> None:
+        """Queue a status line with explicit RU and EN variants (live switchable)."""
+        self.q.put(("status_pair", (ru, en, kind)))
+
+    def _status_kind_of(self, text: str) -> str:
+        low = str(text).lower()
+        if any(k in low for k in ("работает", "running (", "is running")):
+            return "ok"
+        if any(k in low for k in ("переключ", "запуск", "поднима", "готовлю", "starting",
+                                  "switching", "bringing up", "preparing")):
+            return "run"
+        if any(k in low for k in ("не удалось", "ошибк", "error", "failed")):
+            return "warn"
+        return "info"
+
     # ---------- UI ----------
     def _build(self):
         ui_modern.build(self, parent=self)
+
+    def retranslate(self) -> None:
+        """Re-render the tab's texts after a live language switch (shell calls this)."""
+        try:
+            ui_modern.retranslate(self)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._update_voice_info()
+        except Exception:  # noqa: BLE001
+            pass
+        # accounts label is filled asynchronously -> re-fetch it in the new language
+        try:
+            self.refresh_accounts()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _effective_devices(self) -> tuple[str, str]:
         """Mic/out specs for the client: the UI selection, else the OS defaults.
@@ -221,7 +275,8 @@ class VoiceTab(ctk.CTkFrame):
         s = self.settings
         self._suppress_live = True
         try:
-            mode_label = {"auto": "Авто", "cloud": "Colab T4", "local": "Локально"}.get(s.get("mode", "auto"), "Авто")
+            mode_key = self._mode_key(s.get("mode", "auto"))
+            mode_label = self._mode_label(mode_key)
             try:
                 self.mode_seg.set(mode_label)
             except Exception:  # noqa: BLE001
@@ -229,7 +284,7 @@ class VoiceTab(ctk.CTkFrame):
             self.mode_var.set(mode_label)
             self.mic_var.set(s.get("mic") or DEFAULT_MIC)
             self.out_var.set(s.get("out") or DEFAULT_OUT)
-            self.sens_var.set(s.get("sensitivity") or "низкая")
+            self.sens_var.set(self._sens_label(s.get("sensitivity") or "низкая"))
             self.monitor_var.set(bool(s.get("monitor")))
             self.pitch_slider.set(float(s.get("pitch", 12.0)))
             self.index_slider.set(float(s.get("index_rate", 1.0)))
@@ -244,11 +299,60 @@ class VoiceTab(ctk.CTkFrame):
         # do not touch voice here: refresh_voices() runs after this and
         # picks the running server's voice / registry default.
 
+    @staticmethod
+    def _mode_key(mode: str) -> str:
+        return mode if mode in ("auto", "cloud", "local") else "auto"
+
+    @staticmethod
+    def _mode_label(mode: str) -> str:
+        """Localised label of a mode key ("auto" -> Auto / Авто)."""
+        return {"auto": i18n.tr("Авто"), "cloud": "Colab T4",
+                "local": i18n.tr("Локально")}.get(VoiceTab._mode_key(mode),
+                                                 i18n.tr("Авто"))
+
+    @staticmethod
+    def _label_ru_from_en(label: str) -> str:
+        """Translate an already-localised mode label back to its RU form."""
+        lab = (label or "").strip()
+        low = lab.lower()
+        if low.startswith("colab"):
+            return "Colab T4"
+        if low in ("local", "локально"):
+            return "Локально"
+        return "Авто"
+
+    @staticmethod
+    def _mode_key_from_label(label: str) -> str:
+        lab = (label or "").strip()
+        low = lab.lower()
+        if lab == "Colab T4" or low.startswith("colab"):
+            return "cloud"
+        if low in ("local", "локально"):
+            return "local"
+        return "auto"
+
+    @staticmethod
+    def _sens_key(label: str) -> str:
+        """Map a (possibly localised) sensitivity label to its stable key."""
+        lab = (label or "").strip()
+        low = lab.lower()
+        if low in ("средняя", "medium"):
+            return "средняя"
+        if low in ("высокая", "high"):
+            return "высокая"
+        return "низкая"
+
+    @staticmethod
+    def _sens_label(key: str) -> str:
+        """Localised label of a sensitivity key (stable settings value -> UI)."""
+        k = VoiceTab._sens_key(key)
+        return i18n.tr(k)
+
     def _update_quality_labels(self):
         self.pitch_lbl.configure(text="%+.0f" % float(self.pitch_slider.get()))
         self.index_lbl.configure(text="%.2f" % float(self.index_slider.get()))
         self.protect_lbl.configure(text="%.2f" % float(self.protect_slider.get()))
-        self.buf_lbl.configure(text="%.2f с" % float(self.buf_slider.get()))
+        self.buf_lbl.configure(text=i18n.tr("%.2f с") % float(self.buf_slider.get()))
         self.mic_gain_lbl.configure(text="%.2f×" % float(self.mic_gain_slider.get()))
         self.nr_lbl.configure(text="%d%%" % round(float(self.nr_slider.get()) * 100))
         self.vol_lbl.configure(text="%d%%" % round(float(self.vol_slider.get()) * 100))
@@ -256,8 +360,7 @@ class VoiceTab(ctk.CTkFrame):
     def _read_ui_settings(self) -> dict:
         s = dict(self.settings)
         s.update({
-            "mode": {"Авто": "auto", "Colab T4": "cloud", "Локально": "local"}.get(
-                self.mode_var.get().strip(), "auto"),
+            "mode": self._mode_key_from_label(self.mode_var.get()),
             "pitch": round(float(self.pitch_slider.get()), 2),
             "index_rate": round(float(self.index_slider.get()), 3),
             "protect": round(float(self.protect_slider.get()), 3),
@@ -266,7 +369,7 @@ class VoiceTab(ctk.CTkFrame):
             "nr": round(float(self.nr_slider.get()), 2),
             "out_gain": round(float(self.vol_slider.get()), 2),
             "monitor": bool(self.monitor_var.get()),
-            "sensitivity": self.sens_var.get().strip() or "низкая",
+            "sensitivity": self._sens_key(self.sens_var.get()),
             "mic": self.mic_var.get().strip(),
             "out": self.out_var.get().strip(),
             "voice": getattr(self, "active_voice", "") or s.get("voice", ""),
@@ -294,13 +397,21 @@ class VoiceTab(ctk.CTkFrame):
         if self.running:
             # mode picked while the voice is live: switch the active transport
             self.restart_all_request.set()
-            ui_modern.set_status(self, "Переключаю режим…", "run")
+            ui_modern.set_status_pair(self, "Переключаю режим…", "Switching mode…", "run")
         else:
-            text = {"Авто": "Авто: Colab T4 → локальная GPU при 503",
-                    "Colab T4": "Только Colab T4 (без локального fallback)",
-                    "Локально": "Только локальная GPU (без Colab)"}.get(label, "")
-            if text:
-                ui_modern.set_status(self, text)
+            key = self._mode_key_from_label(label)
+            pairs = {
+                "auto": ("Авто: Colab T4 → локальная GPU при 503",
+                         "Auto: Colab T4 → local GPU on 503"),
+                "cloud": ("Только Colab T4 (без локального fallback)",
+                          "Colab T4 only (no local fallback)"),
+                "local": ("Только локальная GPU (без Colab)",
+                          "Local GPU only (no Colab)"),
+            }
+            ru, en = pairs.get(key, ("", ""))
+            if ru:
+                ui_modern.set_status_pair(self, ru, en, "info")
+                self._status_mode_key = key
 
     def _on_gain_slider(self, name: str, _value=None):
         if self._suppress_live:
@@ -308,20 +419,35 @@ class VoiceTab(ctk.CTkFrame):
         self._update_quality_labels()
         self._apply_live_settings()
 
+    @staticmethod
+    def _preset_label(key: str) -> str:
+        """Localised preset label for a stable preset key in settings."""
+        if key in user_settings.QUALITY_PRESETS:
+            return i18n.tr(key)
+        return i18n.tr("Свои настройки")
+
+    def _preset_key_from_label(self, label: str) -> str:
+        """Stable preset key for a (possibly localised) combobox label."""
+        lab = (label or "").strip()
+        for k in user_settings.QUALITY_PRESETS:
+            if lab == k or lab == i18n.tr(k):
+                return k
+        return "Свои настройки"
+
     def _on_quality_slider(self, name: str, _value=None):
         if self._suppress_live:
             return
         self._update_quality_labels()
         # manual edit -> preset becomes "custom"
-        cur = self.preset_var.get()
-        if cur in user_settings.QUALITY_PRESETS:
-            pr = user_settings.QUALITY_PRESETS[cur]
+        cur_key = self._preset_key_from_label(self.preset_var.get())
+        pr = user_settings.QUALITY_PRESETS.get(cur_key)
+        if pr:
             if (abs(float(self.pitch_slider.get()) - pr["pitch"]) > 0.01 or
                     abs(float(self.index_slider.get()) - pr["index_rate"]) > 0.005 or
                     abs(float(self.protect_slider.get()) - pr["protect"]) > 0.005):
                 self._preset_applying = True
                 try:
-                    self.preset_var.set("Свои настройки")
+                    self.preset_var.set(i18n.tr("Свои настройки"))
                 finally:
                     self._preset_applying = False
         self._apply_live_settings()
@@ -329,9 +455,9 @@ class VoiceTab(ctk.CTkFrame):
     def _on_preset(self, name: str):
         if self._preset_applying:
             return
-        name = user_settings.normalize_preset(name)
-        self.preset_var.set(name)
-        pr = user_settings.QUALITY_PRESETS.get(name)
+        key = user_settings.normalize_preset(self._preset_key_from_label(name))
+        self.preset_var.set(self._preset_label(key))
+        pr = user_settings.QUALITY_PRESETS.get(key)
         if not pr:
             return
         self._suppress_live = True
@@ -444,20 +570,18 @@ class VoiceTab(ctk.CTkFrame):
                     self.log.insert("end", payload + "\n")
                     self.log.see("end")
                 elif kind == "status":
-                    low = payload.lower()
-                    if "работает" in low:
-                        ui_modern.set_status(self, payload, "ok")
-                    elif "переключ" in low or "запуск" in low or "поднима" in low or "готовлю" in low:
-                        ui_modern.set_status(self, payload, "run")
-                    elif "не удалось" in low or "ошибк" in low:
-                        ui_modern.set_status(self, payload, "warn")
-                    else:
-                        ui_modern.set_status(self, payload, "info")
+                    # legacy (untranslated) status: dynamic -> not a fixed RU/EN pair
+                    ui_modern._mark_dynamic(self)
+                    ui_modern.set_status(self, i18n.auto(payload), self._status_kind_of(payload))
+                elif kind == "status_pair":
+                    ru, en, kd = payload
+                    ui_modern.set_status_pair(self, ru, en, kd)
                 elif kind == "fail":
                     self.running = False
                     self.btn_start.configure(state="normal")
                     self.btn_stop.configure(state="disabled")
-                    ui_modern.set_status(self, "Остановлено: " + payload, "bad")
+                    ui_modern.set_status_pair(self, "Остановлено: " + str(payload),
+                                              "Stopped: " + i18n.auto(str(payload)), "bad")
                 elif kind == "buttons":
                     self.btn_start.configure(state=payload[0])
                     self.btn_stop.configure(state=payload[1])
@@ -482,9 +606,11 @@ class VoiceTab(ctk.CTkFrame):
                     self.mic_testing = False
                     self.btn_mictest.configure(state="normal")
                     pk, msg = payload
-                    self.mic_level.configure(text="уровень: %.3f" % pk)
+                    self.mic_level.configure(text=i18n.tr("уровень: %.3f") % pk)
                     if pk <= 0.005:
-                        ui_modern.set_status(self, "Микрофон молчит — проверь гарнитуру", "warn")
+                        ui_modern.set_status_pair(
+                            self, "Микрофон молчит — проверь гарнитуру",
+                            "Microphone is silent — check your headset", "warn")
         except queue.Empty:
             pass
         except Exception:
@@ -504,7 +630,7 @@ class VoiceTab(ctk.CTkFrame):
             mics = device_util.list_inputs()
             outs = device_util.list_outputs()
         except Exception as e:  # noqa: BLE001
-            self.say("[devices] не удалось получить список: %r" % (e,))
+            self.say_tr("[devices] не удалось получить список: %r", e)
             return
         self.mic_box.configure(values=mics)
         self.out_box.configure(values=outs)
@@ -527,9 +653,9 @@ class VoiceTab(ctk.CTkFrame):
         if v.get("register"):
             bits.append(v["register"])
         if v.get("epochs"):
-            bits.append("%s эп." % v["epochs"])
+            bits.append(i18n.tr("%s эп.") % v["epochs"])
         if v.get("f0_median"):
-            bits.append("%.0f Гц" % float(v["f0_median"]))
+            bits.append(i18n.tr("%.0f Гц") % float(v["f0_median"]))
         tail = " · " + " / ".join(bits) if bits else ""
         star = "★ " if v.get("default") else ""
         return "%s%s%s" % (star, v.get("name") or v.get("id"), tail)
@@ -550,7 +676,7 @@ class VoiceTab(ctk.CTkFrame):
             vs = voices.list_voices()
             default_id = voices.default_voice()
         except Exception as e:  # noqa: BLE001
-            self.say("[voices] ошибка чтения библиотеки: %r" % (e,))
+            self.say_tr("[voices] ошибка чтения библиотеки: %r", e)
             return
         self.voices = vs
         self._voice_ids = [v["id"] for v in vs]
@@ -581,16 +707,19 @@ class VoiceTab(ctk.CTkFrame):
         v = next((x for x in self.voices if x["id"] == self.active_voice), None)
         if not v:
             self.voice_info.configure(
-                text="Голосов пока нет — установите голос во вкладке «Установка» "
-                     "или нажмите «Добавить голос» / «Создать голос».")
+                text=i18n.tr("Голосов пока нет — установите голос во вкладке «Установка» "
+                             "или нажмите «Добавить голос» / «Создать голос»."))
             return
         base = {"titan_medium": "TITAN Medium", "rvc_v2_official": "RVC v2 official"}.get(
             v.get("base", ""), v.get("base") or "—")
-        src = {"mimicore-trainer": "обучен RVC v2", "rvc-cloud-trainer": "обучен здесь (Colab)",
-               "rvc-vl-trainer": "обучен здесь (Colab)",
-               "import": "импортирован"}.get(v.get("source", ""), v.get("source") or "—")
+        src = {"standard-trainer": i18n.tr("обучен RVC v2"), "rvc-cloud-trainer": i18n.tr("обучен RVC v2"), "mimicore-trainer": i18n.tr("обучен RVC v2"),
+               "standard-trainer": i18n.tr("обучен RVC v2"),
+               "rvc-cloud-trainer": i18n.tr("обучен здесь (Colab)"),
+               "rvc-vl-trainer": i18n.tr("обучен здесь (Colab)"),
+               "import": i18n.tr("импортирован")}.get(v.get("source", ""),
+                                                      v.get("source") or "—")
         self.voice_info.configure(
-            text="Активный голос: %s  |  база: %s  |  эпох: %s  |  %s  |  источник: %s"
+            text=i18n.tr("Активный голос: %s  |  база: %s  |  эпох: %s  |  %s  |  источник: %s")
                  % (v.get("name"), base, v.get("epochs") or "?", v.get("register") or "—", src))
 
     def _on_voice_selected(self, _evt=None):
@@ -608,7 +737,7 @@ class VoiceTab(ctk.CTkFrame):
         if self._job:
             self._job["voice"] = vid  # used by bring-up/failover from now on
         self._update_voice_info()
-        self.say("[voices] выбран голос: %s" % vid)
+        self.say_tr("[voices] выбран голос: %s", vid)
         threading.Thread(target=self._switch_voice_worker, args=(vid,), daemon=True).start()
 
     def _switch_voice_worker(self, vid: str):
@@ -618,23 +747,23 @@ class VoiceTab(ctk.CTkFrame):
         try:
             url = self._running_server()
             if not url:
-                self.say("[voices] сервер не запущен — голос «%s» станет активным при следующем запуске." % vid)
-                self.q.put(("status", "Голос выбран: %s" % vid))
+                self.say_tr("[voices] сервер не запущен — голос «%s» станет активным при следующем запуске.", vid)
+                self._status("Голос выбран: %s" % vid, "Voice selected: %s" % vid)
                 return
-            self.q.put(("status", "Переключаю голос…"))
+            self._status("Переключаю голос…", "Switching voice…", "run")
             acc = self.active_account or self._read_active_account()
-            ok = tm.sync_and_switch_voice(vid, url, acc, log=lambda m: self.say("[voices] " + m))
+            ok = tm.sync_and_switch_voice(vid, url, acc, log=lambda m: self.say("[voices] " + i18n.external(m)))
             if ok:
-                self.say("[voices] сервер переключён на «%s»" % vid)
-                self.q.put(("status", "Голос: %s" % vid))
+                self.say_tr("[voices] сервер переключён на «%s»", vid)
+                self._status("Голос: %s" % vid, "Voice: %s" % vid)
                 self._last_cfg_applied = None
                 self.q.put(("voice_switched", vid))
             else:
-                self.say("[voices] не удалось переключить голос на сервере")
-                self.q.put(("status", "Не удалось переключить голос"))
+                self.say_tr("[voices] не удалось переключить голос на сервере")
+                self._status("Не удалось переключить голос", "Could not switch the voice", "warn")
                 self.q.put(("voice_refresh", None))
         except Exception as e:  # noqa: BLE001
-            self.say("[voices] ошибка переключения: %r" % (e,))
+            self.say_tr("[voices] ошибка переключения: %r", e)
             self.q.put(("voice_refresh", None))
         finally:
             self.switching_voice = False
@@ -644,14 +773,14 @@ class VoiceTab(ctk.CTkFrame):
             import voice_ui
             voice_ui.AddVoiceDialog(self)
         except Exception as e:  # noqa: BLE001
-            self.say("[voices] не удалось открыть окно добавления: %r" % (e,))
+            self.say_tr("[voices] не удалось открыть окно добавления: %r", e)
 
     def open_voice_studio(self):
         try:
             import voice_ui
             voice_ui.VoiceStudio(self)
         except Exception as e:  # noqa: BLE001
-            self.say("[voices] не удалось открыть студию обучения: %r" % (e,))
+            self.say_tr("[voices] не удалось открыть студию обучения: %r", e)
 
     # ---------- mic check ----------
     def mic_test(self):
@@ -670,8 +799,8 @@ class VoiceTab(ctk.CTkFrame):
         try:
             idx, name = device_util.resolve(spec, "input")
             if idx is None:
-                self.say("[mic] устройство не найдено: %r (нажми «Проверить микрофон» после выбора)" % spec)
-                self.q.put(("mictest_done", (0.0, "не найдено")))
+                self.say_tr("[mic] устройство не найдено: %r (нажми «Проверить микрофон» после выбора)", spec)
+                self.q.put(("mictest_done", (0.0, i18n.tr("не найдено"))))
                 return
             info = sd.query_devices(idx)
             sr = int(info["default_samplerate"])
@@ -687,7 +816,7 @@ class VoiceTab(ctk.CTkFrame):
                     peak[0] = p
                 levels.append(p)
 
-            self.say("[mic] слушаю 5 с: %s — скажи что-нибудь…" % name)
+            self.say_tr("[mic] слушаю 5 с: %s — скажи что-нибудь…", name)
             st = sd.InputStream(device=idx, samplerate=sr, channels=1, dtype="int16",
                                 blocksize=max(256, int(sr * 0.05)), callback=cb)
             st.start()
@@ -702,17 +831,21 @@ class VoiceTab(ctk.CTkFrame):
             st.close()
             p = peak[0]
             if p > 0.05:
-                msg = "OK: микрофон слышит (пик %.2f)" % p
+                ru = "OK: микрофон слышит (пик %.2f)" % p
+                en = i18n.tr("OK: микрофон слышит (пик %.2f)") % p
             elif p > 0.005:
-                msg = "ТИХО: пик %.3f — проверь громкость/усиление микрофона" % p
+                ru = "ТИХО: пик %.3f — проверь громкость/усиление микрофона" % p
+                en = i18n.tr("ТИХО: пик %.3f — проверь громкость/усиление микрофона") % p
             else:
-                msg = "ТИШИНА: микрофон не даёт звука (пик %.3f). Проверь кнопку mute на гарнитуре, " \
-                      "разрешение на микрофон в системе и переподключи USB." % p
-            self.say("[mic] " + msg)
-            self.q.put(("mictest_done", (p, msg)))
+                ru = ("ТИШИНА: микрофон не даёт звука (пик %.3f). Проверь кнопку mute на гарнитуре, "
+                      "разрешение на микрофон в системе и переподключи USB." % p)
+                en = i18n.tr("ТИШИНА: микрофон не даёт звука (пик %.3f). Проверь кнопку mute на гарнитуре, "
+                             "разрешение на микрофон в системе и переподключи USB.") % p
+            self.say("[mic] " + ru if i18n.is_ru() else "[mic] " + en)
+            self.q.put(("mictest_done", (p, ru if i18n.is_ru() else en)))
         except Exception as e:  # noqa: BLE001
-            self.say("[mic] ошибка: %r" % (e,))
-            self.q.put(("mictest_done", (0.0, "ошибка")))
+            self.say_tr("[mic] ошибка: %r", e)
+            self.q.put(("mictest_done", (0.0, i18n.tr("ошибка"))))
 
     # ---------- runner ----------
     def start(self):
@@ -752,7 +885,7 @@ class VoiceTab(ctk.CTkFrame):
         }
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
-        ui_modern.set_status(self, "Запускаю…", "run")
+        ui_modern.set_status_pair(self, "Запускаю…", "Starting…", "run")
         self.log.delete("1.0", "end")
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -772,20 +905,20 @@ class VoiceTab(ctk.CTkFrame):
             info = _http_json(url + "/health", timeout=4)
             cur = (info or {}).get("voice") or ""
             if cur == voice_id:
-                self.say("[voices] сервер уже на голосе: %s" % voice_id)
+                self.say_tr("[voices] сервер уже на голосе: %s", voice_id)
                 return
-            self.say("[voices] переключаю сервер с «%s» на «%s»…" % (cur or "?", voice_id))
+            self.say_tr("[voices] переключаю сервер с «%s» на «%s»…", cur or "?", voice_id)
             acc = self.active_account or self._read_active_account()
-            if tm.sync_and_switch_voice(voice_id, url, acc, log=lambda m: self.say("[voices] " + m)):
-                self.q.put(("status", "Голос: %s" % voice_id))
+            if tm.sync_and_switch_voice(voice_id, url, acc, log=lambda m: self.say("[voices] " + i18n.external(m))):
+                self._status("Голос: %s" % voice_id, "Voice: %s" % voice_id)
             else:
-                self.say("[voices] не удалось переключить на «%s» — сервер остаётся на «%s»" % (voice_id, cur or "?"))
+                self.say_tr("[voices] не удалось переключить на «%s» — сервер остаётся на «%s»", voice_id, cur or "?")
         except Exception as e:  # noqa: BLE001
-            self.say("[voices] ошибка проверки голоса: %r" % (e,))
+            self.say_tr("[voices] ошибка проверки голоса: %r", e)
 
     def _cloud_up(self) -> bool:
         """Colab bring-up: T4 -> tunnel -> bootstrap (scripts, models, voice) -> server."""
-        self.say("=== 1/3  Поднимаю Colab T4 (перебор аккаунтов) и туннель (1–3 мин) ===")
+        self.say_tr("=== 1/3  Поднимаю Colab T4 (перебор аккаунтов) и туннель (1–3 мин) ===")
         voice = self._job.get("voice") or ""
         exclude = self.active_account if self._failover_pending else 0
         hint = self._preferred_account or (0 if exclude else (self.active_account or self._read_active_account()))
@@ -796,17 +929,17 @@ class VoiceTab(ctk.CTkFrame):
             self._failover_pending = False
             self._preferred_account = 0
             self.active_url = res.get("url") or CLOUD_URL
-            self.say("[cloud] готово: аккаунт %s, голос %s" % (self.active_account, res.get("voice")))
+            self.say_tr("[cloud] готово: аккаунт %s, голос %s", self.active_account, res.get("voice"))
             return True
         err = (res.get("error") or "не удалось поднять Colab T4").strip()
         stage = (res.get("stage") or "").strip()
         self._last_cloud_error = err
         self._last_cloud_stage = stage
-        self.say("[cloud] " + err)
+        self.say("[cloud] " + i18n.external(err))
         # A stage error means the T4 itself is fine; the failure was transport
         # (upload/bootstrap/health).  Keep the message honest: do not claim 503.
         if stage and stage not in ("t4",):
-            self.say("[cloud] этап: %s (T4 жива; проблема не в доступности GPU)" % stage)
+            self.say_tr("[cloud] этап: %s (T4 жива; проблема не в доступности GPU)", stage)
         return False
 
     def _read_active_account(self) -> int:
@@ -821,29 +954,31 @@ class VoiceTab(ctk.CTkFrame):
             try:
                 accts = wc.list_accounts()
             except Exception as e:  # noqa: BLE001
-                self.say(f"[accounts] не удалось получить список: {e!r}")
+                self.say_tr("[accounts] не удалось получить список: %s", repr(e))
                 accts = []
             names, ok = [], 0
             lines = []
             for a in accts:
                 n = a.get("n")
-                email = a.get("email") or ("аккаунт %s" % n)
+                email = a.get("email") or (i18n.tr("аккаунт %s") % n)
                 if a.get("ok"):
                     ok += 1
                     names.append(email)
                     lines.append(f"{n}. {email}")
                 else:
-                    lines.append(f"{n}. {email} — не авторизован")
+                    lines.append(f"{n}. {email}" + i18n.tr(" — не авторизован"))
             if not accts:
-                text = "не найдены (нажми «Добавить Google-аккаунт»)"
+                text = i18n.tr("не найдены (нажми «Добавить Google-аккаунт»)")
             elif ok == 0:
-                text = "нет авторизованных аккаунтов"
+                text = i18n.tr("нет авторизованных аккаунтов")
             else:
                 # One account per line so nothing is clipped by wrapping and the
                 # user can count the accounts at a glance.
-                text = f"Подключено {ok} из {len(accts)}:\n" + "\n".join(lines)
-                self.say("[accounts] подключено %d: %s" % (ok, "; ".join(names)))
+                text = (i18n.tr("Подключено %d из %d:") % (ok, len(accts)) + "\n"
+                        + "\n".join(lines))
+                self.say_tr("[accounts] подключено %d: %s", ok, "; ".join(names))
             self.q.put(("accounts", text))
+            self.q.put(("accounts_retranslate", text))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -916,7 +1051,7 @@ class VoiceTab(ctk.CTkFrame):
             if decision == watchdog.DEC_OK:
                 continue
             if decision == watchdog.DEC_WAIT:
-                self.say("[watch] сервер Colab не ответил (%d/%d)…" % (fails, WATCHDOG_FAIL_THRESHOLD))
+                self.say_tr("[watch] сервер Colab не ответил (%d/%d)…", fails, WATCHDOG_FAIL_THRESHOLD)
                 continue
             if decision == watchdog.DEC_STOP:
                 return
@@ -927,8 +1062,8 @@ class VoiceTab(ctk.CTkFrame):
             if gen != self._watch_gen:
                 return
             # DEC_FAILOVER: server or tunnel is gone (not a user stop)
-            self.say("[watch] сервер Colab потерян (health/tunnel, %d/%d) — ищу новый T4…"
-                     % (fails, WATCHDOG_FAIL_THRESHOLD))
+            self.say_tr("[watch] сервер Colab потерян (health/tunnel, %d/%d) — ищу новый T4…",
+                        fails, WATCHDOG_FAIL_THRESHOLD)
             self.failover_request.set()
             return
 
@@ -938,7 +1073,7 @@ class VoiceTab(ctk.CTkFrame):
             return
         self.account_adding = True
         self.btn_add_acc.configure(state="disabled")
-        self.q.put(("status", "Добавляю Google-аккаунт…"))
+        self._status("Добавляю Google-аккаунт…", "Adding a Google account…", "run")
         threading.Thread(target=self._add_account_worker, daemon=True).start()
 
     def _login_python(self) -> str:
@@ -977,16 +1112,16 @@ class VoiceTab(ctk.CTkFrame):
         try:
             py = self._login_python()
             if not os.path.isfile(LOGIN_HELPER):
-                self.say("[login] не найден login_helper: %s" % LOGIN_HELPER)
-                self.q.put(("status", "Вход в Google недоступен"))
+                self.say_tr("[login] не найден login_helper: %s", LOGIN_HELPER)
+                self._status("Вход в Google недоступен", "Google sign-in is unavailable", "warn")
                 return
             if not os.path.isfile(py):
-                self.say("[login] не найден python для входа (colab-cli / google-auth): %s" % py)
-                self.q.put(("status", "colab-cli не установлен"))
+                self.say_tr("[login] не найден python для входа (colab-cli / google-auth): %s", py)
+                self._status("colab-cli не установлен", "colab-cli is not installed", "warn")
                 return
             n = wc.next_account_number()
             port = 18765 + int(n)  # one loopback port per account slot
-            self.say(f"=== Добавляю Colab-аккаунт №{n}: открою браузер с входом Google ===")
+            self.say_tr("=== Добавляю Colab-аккаунт №%d: открою браузер с входом Google ===", n)
             self.say(f"[login] python: {py}")
             proc = subprocess.Popen(
                 [py, "-u", LOGIN_HELPER, "--account", str(n), "--port", str(port), "--wait", "600"],
@@ -1003,28 +1138,31 @@ class VoiceTab(ctk.CTkFrame):
                     continue
                 if line.startswith("AUTH_URL: "):
                     url = line[len("AUTH_URL: "):].strip()
-                    self.say(f"[login] ссылка для входа: {url}")
+                    self.say("[login] " + i18n.tr("[login] ссылка для входа: ") + url)
                     if not opened:
                         opened = True
                         try:
                             webbrowser.open(url)
-                            self.say("[login] открыл браузер. Выбери Google-аккаунт, разреши доступ — вкладка сама закроется.")
+                            self.say(i18n.tr(
+                                "[login] открыл браузер. Выбери Google-аккаунт, разреши доступ — вкладка сама закроется."))
                         except Exception as e:  # noqa: BLE001
-                            self.say(f"[login] не смог открыть браузер: {e!r} — открой ссылку вручную")
+                            self.say(i18n.tr("[login] не смог открыть браузер: ")
+                                     + f"{e!r}" + i18n.tr(" — открой ссылку вручную"))
                     continue
-                self.say(f"[login] {line}")
+                self.say(f"[login] {i18n.external(line)}")
                 if line.startswith("LOGIN_OK:"):
                     email = line.split(":", 1)[1].strip()
-                    self.say(f"[login] аккаунт добавлен: {email}")
+                    self.say(i18n.tr("[login] аккаунт добавлен: ") + email)
             rc = proc.wait()
             if rc == 0:
-                self.say("[login] готово — теперь при запуске аккаунты будут перебираться автоматически")
-                self.q.put(("status", "Аккаунт добавлен"))
+                self.say(i18n.tr(
+                    "[login] готово — теперь при запуске аккаунты будут перебираться автоматически"))
+                self._status("Аккаунт добавлен", "Account added", "ok")
             else:
-                self.say(f"[login] вход не завершён (код {rc}). Можно повторить.")
-                self.q.put(("status", "Вход не завершён"))
+                self.say(i18n.tr("[login] вход не завершён (код ") + str(rc) + i18n.tr("). Можно повторить."))
+                self._status("Вход не завершён", "Sign-in not completed", "warn")
         except Exception as e:  # noqa: BLE001
-            self.say(f"[login] ошибка: {e!r}")
+            self.say(i18n.tr("[login] ошибка: ") + repr(e))
         finally:
             self.account_adding = False
             self.login_proc = None
@@ -1032,13 +1170,13 @@ class VoiceTab(ctk.CTkFrame):
             self.refresh_accounts()
 
     def _local_up(self) -> bool:
-        self.say("=== Локальный сервер на GPU этого ПК ===")
+        self.say_tr("=== Локальный сервер на GPU этого ПК ===")
         env = dict(os.environ)
         voice = self._job.get("voice") or voices.default_voice() or ""
         if voice:
             env["RVC_VOICE"] = voice
             env["RVC_BOOT_VOICE"] = voice
-            self.say("[local] голос: %s" % voice)
+            self.say_tr("[local] голос: %s", voice)
         up = subprocess.Popen(
             [sys.executable, "-u", LOCAL_UP],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, env=env,
@@ -1060,13 +1198,14 @@ class VoiceTab(ctk.CTkFrame):
         return ""
 
     def _start_client(self, url: str) -> subprocess.Popen:
-        self.say("=== Запускаю потоковый клиент (микрофон → сервер → кабель) ===")
+        self.say_tr("=== Запускаю потоковый клиент (микрофон → сервер → кабель) ===")
         self.say(f"URL: {url}")
         sens = {"низкая": "low", "средняя": "medium", "высокая": "high"}.get(
-            self._job.get("sens", "низкая"), "low")
-        self.say(f"Чувствительность микрофона: {self._job.get('sens', 'низкая')} ({sens})")
+            self._sens_key(self._job.get("sens", "низкая")), "low")
+        self.say_tr("Чувствительность микрофона: %s (%s)",
+                    i18n.tr(self._sens_key(self._job.get("sens", "низкая"))), sens)
         vol_f = float(self._job.get("out_gain", 0.7))
-        self.say(f"Громкость голоса (в кабель): {int(round(vol_f * 100))}%")
+        self.say_tr("Громкость голоса (в кабель): %d%%", int(round(vol_f * 100)))
         # live control file: client polls it and applies gain/gate/buffer on the fly
         self._push_client_control(user_settings.normalize(self._job | {"mode": "auto"}))
         rust = self._rust_client_path()
@@ -1084,7 +1223,7 @@ class VoiceTab(ctk.CTkFrame):
                 "RVC_MONITOR_THRU": "1" if self._job.get("monitor") else "0",
                 "RVC_CONTROL_FILE": self.control_path,
             })
-            self.say("Клиент: %s (Rust, ~10 МБ ОЗУ)" % os.path.basename(rust))
+            self.say_tr("Клиент: %s (Rust, ~10 МБ ОЗУ)", os.path.basename(rust))
             proc = subprocess.Popen(
                 [rust], env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
@@ -1099,7 +1238,7 @@ class VoiceTab(ctk.CTkFrame):
             if self._job.get("monitor"):
                 client_cmd.append("--monitor-thru")
             client_cmd += ["--input-profile", sens, "--gain", str(vol_f)]
-            self.say("Клиент: client_rvc.py (Python fallback)")
+            self.say(i18n.tr("Клиент: client_rvc.py (Python fallback)"))
             proc = subprocess.Popen(
                 client_cmd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
@@ -1163,15 +1302,15 @@ class VoiceTab(ctk.CTkFrame):
             if client.poll() is not None:
                 break
             if self.restart_client_request.is_set():
-                self.say("[settings] перезапускаю клиент (устройства / монитор / чувствительность)…")
+                self.say_tr("[settings] перезапускаю клиент (устройства / монитор / чувствительность)…")
                 self._kill_client()
                 break
             if self.restart_all_request.is_set():
-                self.say("[mode] переключаю режим — перезапускаю клиент…")
+                self.say_tr("[mode] переключаю режим — перезапускаю клиент…")
                 self._kill_client()
                 break
             if self.failover_request.is_set():
-                self.say("[watch] перезапускаю клиент на другом сервере…")
+                self.say_tr("[watch] перезапускаю клиент на другом сервере…")
                 self._kill_client()
                 break
             time.sleep(0.2)
@@ -1224,7 +1363,8 @@ class VoiceTab(ctk.CTkFrame):
                     on_cloud = url == CLOUD_URL
                     reuse_server = False
                 elif use_local:
-                    ui_modern.set_status(self, "Поднимаю локальный сервер на GPU…", "run")
+                    ui_modern.set_status_pair(self, "Поднимаю локальный сервер на GPU…",
+                                              "Starting the local GPU server…", "run")
                     if self._local_up():
                         url = LOCAL_URL
                         self.active_url = LOCAL_URL
@@ -1238,8 +1378,11 @@ class VoiceTab(ctk.CTkFrame):
                         url = self.active_url or CLOUD_URL
                         on_cloud = True
                         self._cloud_rounds = 0
-                        ui_modern.set_status(
-                            self, f"Голос работает (Colab, аккаунт {self.active_account or '?'})", "ok")
+                        ui_modern.set_status_pair(
+                            self,
+                            "Голос работает (Colab, аккаунт %s)" % (self.active_account or "?"),
+                            "Voice is running (Colab, account %s)" % (self.active_account or "?"),
+                            "ok")
                     else:
                         err = self._last_cloud_error or "не удалось поднять Colab T4"
                         stage = self._last_cloud_stage or ""
@@ -1249,26 +1392,27 @@ class VoiceTab(ctk.CTkFrame):
                         transport_fail = bool(stage) and stage not in ("t4",)
                         if transport_fail and self._cloud_attempts < 2 and not self.shutdown_request.is_set():
                             self._cloud_attempts += 1
-                            self.say("=== Colab: T4 есть, но сервер не поднялся (%s) — повтор %d/2 ==="
-                                     % (stage, self._cloud_attempts))
-                            ui_modern.set_status(
-                                self, "Colab T4 получена, поднимаю сервер (повтор)…", "run")
+                            self.say_tr("=== Colab: T4 есть, но сервер не поднялся (%s) — повтор %d/2 ===",
+                                        stage, self._cloud_attempts)
+                            ui_modern.set_status_pair(
+                                self, "Colab T4 получена, поднимаю сервер (повтор)…",
+                                "Colab T4 acquired, starting the server (retry)…", "run")
                             time.sleep(4)
                             continue
                         self._cloud_attempts = 0
-                        self.say("[cloud] Colab не поднялась: " + err)
+                        self.say("[cloud] " + i18n.tr("[cloud] Colab не поднялась: ") + i18n.external(err))
                         if cloud_only:
-                            self._fail(err + ". Переключи режим на «Авто» или «Локально».")
+                            self._fail(err + i18n.tr(". Переключи режим на «Авто» или «Локально»."))
                             return
-                        self.say("=== Переключаюсь на локальную GPU ===")
+                        self.say_tr("=== Переключаюсь на локальную GPU ===")
                         if self._local_up():
                             url = LOCAL_URL
                             use_local = True
                 if not url:
-                    self.say("[!] Не удалось поднять ни Colab, ни локальный сервер.")
-                    self._fail("Сервер не запустился")
+                    self.say_tr("[!] Не удалось поднять ни Colab, ни локальный сервер.")
+                    self._fail(i18n.tr("Сервер не запустился"))
                     return
-                self.say(f"Сервер: {url}")
+                self.say(f"Server: {url}" if i18n.is_en() else f"Сервер: {url}")
                 self._cloud_attempts = 0
                 # Make sure the server serves the voice selected in the UI.
                 want_voice = self._job.get("voice") or ""
@@ -1278,7 +1422,8 @@ class VoiceTab(ctk.CTkFrame):
                 self._last_cfg_applied = None
                 self._apply_server_config(user_settings.normalize(self._job | {"mode": "auto"}), force=True)
                 if not on_cloud:
-                    ui_modern.set_status(self, "Голос работает (локальная GPU)", "ok")
+                    ui_modern.set_status_pair(self, "Голос работает (локальная GPU)",
+                                              "Voice is running (local GPU)", "ok")
                 client = self._start_client(url)
                 client_started = time.time()
                 self._watchdog_fails = 0
@@ -1291,10 +1436,10 @@ class VoiceTab(ctk.CTkFrame):
                     # client-only restart (device/monitor/sensitivity changed):
                     # reuse the live server instead of re-running bring-up.
                     reuse_server = True
-                    self.say("[settings] клиент перезапущен с новыми настройками (сервер жив)")
+                    self.say_tr("[settings] клиент перезапущен с новыми настройками (сервер жив)")
                     continue
                 if self.restart_all_request.is_set():
-                    self.say("[mode] переключаю режим…")
+                    self.say_tr("[mode] переключаю режим…")
                     continue
                 if self.failover_request.is_set():
                     # The Colab runtime or tunnel died. Drop the dead tunnel and
@@ -1313,11 +1458,11 @@ class VoiceTab(ctk.CTkFrame):
                     try:
                         wc.kill_tunnel(CLOUD_PORT)
                     except Exception as exc:  # noqa: BLE001
-                        self.say("[watch] не удалось закрыть старый туннель: %r" % (exc,))
+                        self.say_tr("[watch] не удалось закрыть старый туннель: %r", exc)
                     if on_cloud:
                         self._cloud_rounds += 1
-                    self.say("=== Сервер Colab потерян — ищу новый T4 (попытка %d/%d) ==="
-                             % (failover_rounds, CLOUD_MAX_ROUNDS))
+                    self.say_tr("=== Сервер Colab потерян — ищу новый T4 (попытка %d/%d) ===",
+                                failover_rounds, CLOUD_MAX_ROUNDS)
                     client_restarts = 0
                     reuse_server = False
                     # Prefer another account on the next bring-up.
@@ -1326,16 +1471,16 @@ class VoiceTab(ctk.CTkFrame):
                         # Do not spin forever: fall back to the local GPU in auto
                         # mode, stop in cloud-only mode.
                         if cloud_only:
-                            self._fail("Colab-сессия нестабильна. Переключи режим на «Авто» или «Локально».")
+                            self._fail(i18n.tr("Colab-сессия нестабильна. Переключи режим на «Авто» или «Локально»."))
                             return
-                        self.say("[watch] слишком много переключений — перехожу на локальную GPU")
+                        self.say_tr("[watch] слишком много переключений — перехожу на локальную GPU")
                         self._failover_pending = False
                         use_local = True
                         failover_rounds = 0
                         self._preferred_account = 0
                         continue
                     delay = watchdog.backoff_delay(failover_rounds - 1, base=3.0, cap=20.0)
-                    self.say("[watch] пауза %.0f с перед новым подъёмом T4…" % delay)
+                    self.say_tr("[watch] пауза %.0f с перед новым подъёмом T4…", delay)
                     t0 = time.time()
                     while time.time() - t0 < delay:
                         if self.shutdown_request.is_set() or not self.running:
@@ -1354,17 +1499,18 @@ class VoiceTab(ctk.CTkFrame):
                         if ran >= MIN_CLIENT_UPTIME:
                             restarts = 0
                         client_restarts = restarts + 1
-                        self.say("=== Клиент завершился (работал %.0f с) — перезапускаю (%d/%d) ==="
-                                 % (ran, client_restarts, CLIENT_MAX_RESTARTS))
-                        ui_modern.set_status(self, "Клиент перезапускается…", "run")
+                        self.say_tr("=== Клиент завершился (работал %.0f с) — перезапускаю (%d/%d) ===",
+                                    ran, client_restarts, CLIENT_MAX_RESTARTS)
+                        ui_modern.set_status_pair(self, "Клиент перезапускается…",
+                                                  "Restarting the client…", "run")
                         reuse_server = True
                         time.sleep(1.0)
                         continue
-                    self.say("[!] Клиент завершился.")
-                    self._fail("Клиент остановился")
+                    self.say_tr("[!] Клиент завершился.")
+                    self._fail(i18n.tr("Клиент остановился"))
                 return
         except Exception as e:  # noqa: BLE001
-            self.say(f"[!] Ошибка: {e!r}")
+            self.say_tr("[!] Ошибка: %r", e)
             self._fail(str(e))
 
     def _fail(self, msg: str):
@@ -1375,7 +1521,7 @@ class VoiceTab(ctk.CTkFrame):
         self.running = False
         self.shutdown_request.set()
         self.failover_request.set()
-        ui_modern.set_status(self, "Останавливаю…", "warn")
+        ui_modern.set_status_pair(self, "Останавливаю…", "Stopping…", "warn")
         for p in (self.client_proc, self.up_proc, self.login_proc):
             if p is not None:
                 try:
@@ -1390,7 +1536,7 @@ class VoiceTab(ctk.CTkFrame):
         self.btn_stop.configure(state="disabled")
         self.btn_add_acc.configure(state="normal")
         self.account_adding = False
-        ui_modern.set_status(self, "Остановлено", "info")
+        ui_modern.set_status_pair(self, "Остановлено", "Stopped", "info")
 
     def shutdown(self):
         """Остановить всё, сохранить настройки, закрыть лог (вызывает оболочка)."""
@@ -1426,13 +1572,13 @@ class VoiceTab(ctk.CTkFrame):
 
     def _load_mode(self, mode: str):
         """Set the connection mode from CLI flags (persisted too)."""
-        label = {"auto": "Авто", "cloud": "Colab T4", "local": "Локально"}.get(mode, "Авто")
+        label = self._mode_label(mode)
         try:
             self.mode_seg.set(label)
         except Exception:  # noqa: BLE001
             pass
         self.mode_var.set(label)
-        self.settings["mode"] = mode
+        self.settings["mode"] = self._mode_key(mode)
         self._schedule_save()
 
     def _on_close(self):
@@ -1455,8 +1601,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     ui_modern.apply_theme()
-    root = ctk.CTk(fg_color=ui_modern.BG)
-    root.title("VirtualLive — голос")
+    root = ctk.CTk(fg_color=theme.BG)
+    root.title(i18n.tr("VirtualLive — голос"))
     root.geometry("1120x860")
     root.minsize(1000, 740)
     try:

@@ -16,16 +16,22 @@ from typing import Callable, Optional
 
 from . import catalog, drivers, paths, plat
 from . import downloads
+from . import i18n
 
 LogCb = Optional[Callable[[str], None]]
 ProgressCb = Optional[Callable[[int, Optional[int]], None]]
 CancelCb = Optional[Callable[[], bool]]
 
 
-def _log(log: LogCb, msg: str) -> None:
+def _tr(template: str, *args) -> str:
+    """Translate a Russian producer string template, then format it."""
+    return i18n.trf(template, *args)
+
+
+def _log(log: LogCb, template: str, *args) -> None:
     if log:
         try:
-            log(msg)
+            log(_tr(template, *args) if args else i18n.tr(template))
         except Exception:  # noqa: BLE001
             pass
 
@@ -118,25 +124,25 @@ def install_base_models(progress: ProgressCb = None, log: LogCb = None,
         return {"ok": True, "already": True}
     spec = catalog.BASE_MODELS_ZIP
     zpath = os.path.join(paths.CACHE_DIR, spec["filename"])
-    _log(log, "Скачиваю базовые модели RVC (%s)…" % spec["url"])
+    _log(log, "Скачиваю базовые модели RVC (%s)…", spec["url"])
     try:
         downloads.download(spec["url"], zpath, expected_size=spec.get("size"),
                            expected_sha256=spec.get("sha256"), progress=progress,
                            cancel=cancel, timeout=120, retries=3)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось скачать базовые модели: %s" % exc,
-                "message": "Проверьте интернет и повторите, либо скачайте вручную: %s" % spec["url"]}
+        return {"ok": False, "error": _tr("Не удалось скачать базовые модели: %s", exc),
+                "message": _tr("Проверьте интернет и повторите, либо скачайте вручную: %s", spec["url"])}
     _log(log, "Распаковываю базовые модели…")
     tmp = os.path.join(paths.CACHE_DIR, "_base_models_extract")
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         downloads.safe_extract_zip(zpath, tmp, progress=None, cancel=cancel)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось распаковать архив базовых моделей: %s" % exc}
+        return {"ok": False, "error": _tr("Не удалось распаковать архив базовых моделей: %s", exc)}
     found = downloads.find_files(tmp, paths.BASE_MODEL_FILES)
     missing = [f for f in paths.BASE_MODEL_FILES if f not in found]
     if missing:
-        return {"ok": False, "error": "В архиве нет файлов: %s" % ", ".join(missing)}
+        return {"ok": False, "error": _tr("В архиве нет файлов: %s", ", ".join(missing))}
     for fn, src in found.items():
         downloads.copy_replace(src, os.path.join(dest_dir, fn))
     shutil.rmtree(tmp, ignore_errors=True)
@@ -178,10 +184,10 @@ def install_fs_models(include_enhancer: bool = True, progress: ProgressCb = None
     def one(filename: str, spec: dict, extra=None) -> bool:
         dst = os.path.join(dest_dir, filename)
         if downloads.same_file(dst, spec.get("size"), spec.get("sha256")):
-            _log(log, "%s уже на месте." % filename)
+            _log(log, "%s уже на месте.", filename)
             results["files"][filename] = "already"
             return True
-        _log(log, "Скачиваю %s (%s)…" % (spec["title"], downloads.human_size(spec.get("size"))))
+        _log(log, "Скачиваю %s (%s)…", i18n.tr(spec["title"]), downloads.human_size(spec.get("size")))
         try:
             downloads.download(spec["url"], dst, expected_size=spec.get("size"),
                                expected_sha256=spec.get("sha256"), progress=progress,
@@ -206,7 +212,7 @@ def install_fs_models(include_enhancer: bool = True, progress: ProgressCb = None
                                      os.path.join(dest_dir, "buffalo_l"))
                 ok_buf = bool(r.get("ok"))
                 if not ok_buf:
-                    results["errors"].append("buffalo_l: не удалось распаковать")
+                    results["errors"].append(_tr("buffalo_l: не удалось распаковать"))
             except Exception as exc:  # noqa: BLE001
                 ok_buf = False
                 results["errors"].append("buffalo_l: %s" % exc)
@@ -231,13 +237,13 @@ def install_voice_from_catalog(entry: dict, progress: ProgressCb = None,
     """Download a catalog voice zip and import it into the voice library."""
     vmod = _voice_mod()
     zpath = os.path.join(paths.CACHE_DIR, entry.get("filename") or (entry["id"] + ".zip"))
-    _log(log, "Скачиваю голос «%s» (%s)…" % (entry.get("name"), downloads.human_size(entry.get("size"))))
+    _log(log, "Скачиваю голос «%s» (%s)…", i18n.tr(entry.get("name") or ""), downloads.human_size(entry.get("size")))
     try:
         downloads.download(entry["url"], zpath, expected_size=entry.get("size"),
                            expected_sha256=entry.get("sha256"), progress=progress,
                            cancel=cancel, timeout=180, retries=3)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось скачать голос: %s" % exc}
+        return {"ok": False, "error": _tr("Не удалось скачать голос: %s", exc)}
     _log(log, "Устанавливаю голос в библиотеку…")
     try:
         entry_id = entry.get("id") or None
@@ -246,20 +252,20 @@ def install_voice_from_catalog(entry: dict, progress: ProgressCb = None,
         res = vmod.import_voice(zpath, name=entry.get("name"), voice_id=entry_id,
                                 make_default=make_default)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось импортировать голос: %s" % exc}
-    _log(log, "Голос установлен: %s (%s)" % (res.get("name"), res.get("id")))
+        return {"ok": False, "error": _tr("Не удалось импортировать голос: %s", exc)}
+    _log(log, "Голос установлен: %s (%s)", res.get("name"), res.get("id"))
     return {"ok": True, "voice": res}
 
 
 def install_voice_from_file(path: str, name: str | None = None,
                             log: LogCb = None) -> dict:
-    """Import a voice from a .zip / folder (Mimicore export, RVC export)."""
+    """Import a voice from a .zip / folder (standard / RVC export)."""
     vmod = _voice_mod()
     try:
         res = vmod.import_voice(path, name=name)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось импортировать голос: %s" % exc}
-    _log(log, "Голос добавлен: %s (%s)" % (res.get("name"), res.get("id")))
+        return {"ok": False, "error": _tr("Не удалось импортировать голос: %s", exc)}
+    _log(log, "Голос добавлен: %s (%s)", res.get("name"), res.get("id"))
     return {"ok": True, "voice": res}
 
 
@@ -277,7 +283,7 @@ def install_voice_from_url(url: str, name: str | None = None,
         downloads.download(url, zpath, progress=progress, cancel=cancel,
                            timeout=180, retries=3)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось скачать: %s" % exc}
+        return {"ok": False, "error": _tr("Не удалось скачать: %s", exc)}
     return install_voice_from_file(zpath, name=name, log=log)
 
 
@@ -286,8 +292,8 @@ def remove_voice(voice_id: str, log: LogCb = None) -> dict:
     try:
         vmod.remove_voice(voice_id, delete_files=True)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "Не удалось удалить голос: %s" % exc}
-    _log(log, "Голос удалён: %s" % voice_id)
+        return {"ok": False, "error": _tr("Не удалось удалить голос: %s", exc)}
+    _log(log, "Голос удалён: %s", voice_id)
     return {"ok": True}
 
 

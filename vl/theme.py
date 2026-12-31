@@ -185,7 +185,12 @@ def card_kwargs(**overrides) -> dict:
 
 
 def seg_kwargs(height: int = 34, **overrides) -> dict:
-    """Keyword arguments for a monochrome pill segmented control."""
+    """Keyword arguments for a monochrome pill segmented control.
+
+    Selected segment = white pill with black label; unselected segments = dark
+    glass with white label (the per-state label colours are handled by
+    ``vl.widgets.GlassSegmentedButton``).
+    """
     kw = dict(
         height=height,
         corner_radius=max(8, height // 2),
@@ -193,7 +198,7 @@ def seg_kwargs(height: int = 34, **overrides) -> dict:
         selected_hover_color=SEG_SELECTED_HOVER,
         unselected_color=SEG_UNSELECTED,
         unselected_hover_color=SEG_UNSELECTED_HOVER,
-        text_color=SEG_SELECTED_TEXT,
+        text_color=FG,
         text_color_disabled=DIM,
     )
     kw.update(overrides)
@@ -206,6 +211,22 @@ def input_kwargs(**overrides) -> dict:
         fg_color=INPUT_BG,
         border_color=INPUT_BORDER,
         border_width=1,
+        button_color=INPUT_BG,
+        button_hover_color=CARD_3,
+        text_color=FG,
+        dropdown_fg_color=CARD_2,
+        dropdown_hover_color=CARD_3,
+        dropdown_text_color=FG,
+        corner_radius=RADIUS_INPUT,
+    )
+    kw.update(overrides)
+    return kw
+
+
+def menu_kwargs(**overrides) -> dict:
+    """Keyword arguments for CTkOptionMenu (no border_color/border_width: unsupported)."""
+    kw = dict(
+        fg_color=INPUT_BG,
         button_color=INPUT_BG,
         button_hover_color=CARD_3,
         text_color=FG,
@@ -327,7 +348,8 @@ def format_rate(bytes_per_sec, lang: str = "en") -> str:
     while v >= 1024.0 and i < len(units) - 1:
         v /= 1024.0
         i += 1
-    return ("%.1f %s/s" % (v, units[i])) if i else ("%.0f %s/s" % (v, units[i]))
+    suffix = "/s" if not str(lang).lower().startswith("ru") else "/с"
+    return ("%.1f %s%s" % (v, units[i], suffix)) if i else ("%.0f %s%s" % (v, units[i], suffix))
 
 
 def format_size(n, lang: str = "en") -> str:
@@ -349,6 +371,26 @@ def format_size(n, lang: str = "en") -> str:
     return ("%.1f %s" % (v, units[i])).replace(".0 ", " ")
 
 
+def mono_image(pil_img):
+    """Convert a PIL image to monochrome, preserving alpha (for the B&W UI).
+
+    Used for the brand icons embedded in the shell / voice / face-swap
+    headers so the interface stays strictly black & white.
+    """
+    try:
+        from PIL import ImageOps
+        if pil_img.mode in ("RGBA", "LA") or "transparency" in pil_img.info:
+            rgba = pil_img.convert("RGBA")
+            r, g, b, a = rgba.split()
+            grey = ImageOps.grayscale(rgba)
+            out = grey.convert("RGB")
+            out.putalpha(a)
+            return out
+        return ImageOps.grayscale(pil_img.convert("RGB")).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return pil_img
+
+
 # Legacy name used by some callers (FONT = font family string)
 FONT = UI_FONT
 
@@ -367,5 +409,5 @@ __all__ = [
     "font", "apply_ctk_theme", "pill_kwargs", "ghost_kwargs", "card_kwargs",
     "seg_kwargs", "input_kwargs", "switch_kwargs", "slider_kwargs",
     "ease_out_cubic", "lerp", "hex_to_rgb", "rgb_to_hex", "mix",
-    "format_eta", "format_rate", "format_size",
+    "format_eta", "format_rate", "format_size", "mono_image",
 ]

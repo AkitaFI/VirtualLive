@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """Dialogs for the voice library and voice training (Tk).
 
-  VoiceStudio   - "Создать голос": collect recordings (mic / files / folder),
+  VoiceStudio   - "Create voice": collect recordings (mic / files / folder),
                   choose quality/epochs, start training on the Colab T4, watch
                   progress and install the result.
   AddVoiceDialog - import an existing voice: from a .mimivoice/.zip file, a
-                  folder, or (Windows, optional) an installed Mimicore app.
+                  folder, or (Windows, optional) an installed standard RVC app.
 
 The heavy lifting lives in voices.py and train_manager.py; these are only UI.
+English is the default; Russian is one click away in the shell sidebar.  The
+dialogs are plain Tk, so they are styled with the monochrome palette from
+``vl.theme`` (flat dark surfaces, white accents, no violet/cyan).
 """
 from __future__ import annotations
 
@@ -21,19 +24,37 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-import device_util
-import train_manager as tm
-import voices
-import colab_runtime as wc
+HERE = os.path.dirname(os.path.abspath(__file__))
+WS = os.path.dirname(HERE)
+for _p in (HERE, WS):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-BG = "#14161a"
-FG = "#e8eaed"
-DIM = "#9aa0a6"
-ACCENT = "#2d7ff9"
-FONT = "Segoe UI" if os.name == "nt" else ("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans")
-MONO = "Consolas" if os.name == "nt" else ("Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono")
+from vl import i18n, theme  # noqa: E402
+
+import device_util  # noqa: E402
+import train_manager as tm  # noqa: E402
+import voices  # noqa: E402
+import colab_runtime as wc  # noqa: E402
+
+BG = theme.BG
+PANEL = theme.CARD
+FG = theme.FG
+DIM = theme.DIM
+ACCENT = theme.PRIMARY_FILL
+FONT = theme.UI_FONT
+MONO = theme.MONO_FONT
 
 QUALITY_LABELS = [tm.QUALITY[k]["label"] + " — " + tm.QUALITY[k]["note"] for k in tm.QUALITY_ORDER]
+
+
+def _quality_label(k: str) -> str:
+    """Localised quality label for a train_manager QUALITY key."""
+    return i18n.tr(tm.QUALITY[k]["label"]) + " — " + i18n.tr(tm.QUALITY[k]["note"])
+
+
+def _quality_labels() -> list[str]:
+    return [_quality_label(k) for k in tm.QUALITY_ORDER]
 
 
 def _style_dialog(win: tk.Toplevel, title: str, geometry: str):
@@ -43,6 +64,55 @@ def _style_dialog(win: tk.Toplevel, title: str, geometry: str):
     win.transient(win.master)
     try:
         win.grab_set()
+    except Exception:
+        pass
+
+
+def _style_ttk(win: tk.Toplevel) -> None:
+    """Monochrome ttk styling for the dialogs (black surfaces, white pills)."""
+    try:
+        st = ttk.Style(win)
+        try:
+            st.theme_use("clam")
+        except Exception:
+            pass
+        st.configure(".", background=BG, foreground=FG, fieldbackground=theme.INPUT_BG,
+                     bordercolor=theme.BORDER, lightcolor=theme.BORDER, darkcolor=theme.BORDER,
+                     troughcolor=theme.CARD_3, focuscolor=theme.BORDER_STRONG,
+                     font=(FONT, 10))
+        st.configure("TFrame", background=BG)
+        st.configure("TLabel", background=BG, foreground=FG)
+        st.configure("Status.TLabel", background=BG, foreground=DIM)
+        st.configure("TLabelframe", background=BG, foreground=DIM,
+                     bordercolor=theme.BORDER, relief="solid")
+        st.configure("TLabelframe.Label", background=BG, foreground=DIM, font=(FONT, 10, "bold"))
+        st.configure("TButton", background=theme.BTN_FILL, foreground=FG,
+                     bordercolor=theme.BTN_BORDER, focusthickness=0, padding=(12, 6),
+                     relief="flat", font=(FONT, 10, "bold"))
+        st.map("TButton",
+               background=[("disabled", theme.CARD), ("pressed", theme.CARD_3), ("active", theme.BTN_HOVER)],
+               foreground=[("disabled", theme.DIM_2), ("active", FG)])
+        st.configure("Accent.TButton", background=theme.PRIMARY_FILL, foreground=theme.PRIMARY_TEXT,
+                     bordercolor=theme.PRIMARY_FILL, padding=(14, 7), font=(FONT, 10, "bold"))
+        st.map("Accent.TButton",
+               background=[("disabled", theme.CARD_3), ("pressed", theme.PRIMARY_PRESS),
+                           ("active", theme.PRIMARY_HOVER)],
+               foreground=[("disabled", theme.DIM), ("active", theme.PRIMARY_TEXT)])
+        st.configure("TEntry", fieldbackground=theme.INPUT_BG, foreground=FG,
+                     insertcolor=FG, bordercolor=theme.INPUT_BORDER, padding=5)
+        st.configure("TCombobox", fieldbackground=theme.INPUT_BG, background=theme.CARD_2,
+                     foreground=FG, arrowcolor=FG, bordercolor=theme.INPUT_BORDER,
+                     selectbackground=theme.CARD_3, selectforeground=FG, padding=4)
+        st.map("TCombobox", fieldbackground=[("readonly", theme.INPUT_BG)],
+               foreground=[("readonly", FG)], selectbackground=[("readonly", theme.INPUT_BG)],
+               selectforeground=[("readonly", FG)])
+        st.configure("TSpinbox", fieldbackground=theme.INPUT_BG, foreground=FG,
+                     arrowcolor=FG, bordercolor=theme.INPUT_BORDER, padding=4)
+        st.configure("TProgressbar", background=theme.PROGRESS_FILL, troughcolor=theme.PROGRESS_TRACK,
+                     bordercolor=theme.PROGRESS_TRACK, lightcolor=theme.PROGRESS_FILL,
+                     darkcolor=theme.PROGRESS_FILL, thickness=8)
+        st.configure("TCheckbutton", background=BG, foreground=FG)
+        st.configure("TRadiobutton", background=BG, foreground=FG)
     except Exception:
         pass
 
@@ -62,7 +132,8 @@ class AddVoiceDialog(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app)
         self.app = app
-        _style_dialog(self, "Добавить голос", "640x430")
+        _style_dialog(self, i18n.tr("Добавить голос"), "680x460")
+        _style_ttk(self)
         self.found: list[dict] = []
         self._q: queue.Queue = queue.Queue()
         self._closed = False
@@ -84,7 +155,7 @@ class AddVoiceDialog(tk.Toplevel):
         except queue.Empty:
             pass
         except Exception as e:  # noqa: BLE001
-            self.app.say("[voices] ошибка окна: %r" % (e,))
+            self.app.say(i18n.tr("[voices] ошибка окна: %r") % (e,))
         self.after(100, self._drain)
 
     def destroy(self):
@@ -92,48 +163,58 @@ class AddVoiceDialog(tk.Toplevel):
         super().destroy()
 
     def _build(self):
-        tk.Label(self, text="Добавить готовый голос", bg=BG, fg="#fff",
-                 font=(FONT, 14, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
-        tk.Label(self, text="RVC-голос = папка/архив с voice.onnx, index.npy, rvc.json "
-                            "(голоса из Mimicore или любого RVC v2 48k).",
-                 bg=BG, fg=DIM, font=(FONT, 9)).pack(anchor="w", padx=16)
+        tk.Label(self, text=i18n.tr("Добавить готовый голос"), bg=BG, fg=FG,
+                 font=(FONT, 14, "bold")).pack(anchor="w", padx=18, pady=(16, 2))
+        tk.Label(
+            self,
+            text=i18n.tr("RVC-голос = папка/архив с voice.onnx, index.npy, rvc.json "
+                         "(голоса из стандартного приложения или любого RVC v2 48k)."),
+            bg=BG, fg=DIM, font=(FONT, 9), justify="left", wraplength=630,
+        ).pack(anchor="w", padx=18)
 
         box = ttk.Frame(self)
-        box.pack(fill="both", expand=True, padx=16, pady=10)
-        tk.Label(box, text="Найдены в Mimicore на этом ПК:" if voices.mimicore_voices_root()
-                 else "Голоса из приложения Mimicore (если установлено на этом ПК):",
-                 bg=BG, fg=FG, font=(FONT, 10)).pack(anchor="w")
-        self.listbox = tk.Listbox(box, bg="#0c0d10", fg=FG, selectbackground=ACCENT,
+        box.pack(fill="both", expand=True, padx=18, pady=12)
+        tk.Label(
+            box,
+            text=i18n.tr("Найдены в стандартном приложении на этом ПК:") if voices.standard_voices_root()
+            else i18n.tr("Голоса из стандартного приложения (если установлено на этом ПК):"),
+            bg=BG, fg=FG, font=(FONT, 10),
+        ).pack(anchor="w")
+        self.listbox = tk.Listbox(box, bg=theme.INPUT_BG, fg=FG,
+                                  selectbackground=theme.PRIMARY_FILL, selectforeground=theme.PRIMARY_TEXT,
                                   height=8, font=(MONO, 10), relief="flat",
-                                  highlightthickness=0)
-        self.listbox.pack(fill="both", expand=True, pady=(4, 6))
-        self.scan_label = tk.Label(box, text="сканирую…", bg=BG, fg=DIM,
+                                  highlightthickness=1, highlightbackground=theme.BORDER,
+                                  highlightcolor=theme.BORDER_STRONG, activestyle="none")
+        self.listbox.pack(fill="both", expand=True, pady=(6, 8))
+        self.scan_label = tk.Label(box, text=i18n.tr("сканирую…"), bg=BG, fg=DIM,
                                    font=(FONT, 9))
         self.scan_label.pack(anchor="w")
 
         row = ttk.Frame(self)
-        row.pack(fill="x", padx=16, pady=(0, 6))
-        self.btn_import_mm = ttk.Button(row, text="Импортировать выбранный из Mimicore",
-                                        command=self._import_selected)
+        row.pack(fill="x", padx=18, pady=(0, 8))
+        self.btn_import_mm = ttk.Button(row, text=i18n.tr("Импортировать выбранный из стандартного приложения"),
+                                        command=self._import_selected, style="Accent.TButton")
         self.btn_import_mm.pack(side="left")
-        ttk.Button(row, text="Файл .mimivoice / .zip…", command=self._import_file).pack(side="left", padx=8)
-        ttk.Button(row, text="Папка с голосом…", command=self._import_folder).pack(side="left")
+        ttk.Button(row, text=i18n.tr("Файл .mimivoice / .zip…"),
+                   command=self._import_file).pack(side="left", padx=8)
+        ttk.Button(row, text=i18n.tr("Папка с голосом…"),
+                   command=self._import_folder).pack(side="left")
 
         row2 = ttk.Frame(self)
-        row2.pack(fill="x", padx=16, pady=(0, 12))
-        ttk.Label(row2, text="Название (необязательно):").pack(side="left")
+        row2.pack(fill="x", padx=18, pady=(0, 16))
+        ttk.Label(row2, text=i18n.tr("Название (необязательно):")).pack(side="left")
         self.name_var = tk.StringVar(value="")
-        ttk.Entry(row2, textvariable=self.name_var, width=30).pack(side="left", padx=6)
-        ttk.Button(row2, text="Закрыть", command=self.destroy).pack(side="right")
+        ttk.Entry(row2, textvariable=self.name_var, width=30).pack(side="left", padx=8)
+        ttk.Button(row2, text=i18n.tr("Закрыть"), command=self.destroy).pack(side="right")
 
     def _scan(self):
         def work():
             try:
-                found = voices.scan_mimicore()
+                found = voices.scan_standard()
                 already = {v["id"] for v in voices.list_voices()}
             except Exception as e:  # noqa: BLE001
                 found, already = [], set()
-                self.app.say("[voices] скан Mimicore: %r" % (e,))
+                self.app.say(i18n.tr("[voices] скан стандартного приложения: %r") % (e,))
             self._post(lambda: self._show(found, already))
 
         threading.Thread(target=work, daemon=True).start()
@@ -147,19 +228,24 @@ class AddVoiceDialog(tk.Toplevel):
             ep = v.get("epochs") or ""
             f0 = v.get("f0_median") or ""
             reg = v.get("register") or ""
-            extra = ", ".join(str(x) for x in (base, (str(ep) + " эп.") if ep else "", reg,
-                                               (str(f0) + " Гц") if f0 else "") if x)
-            mark = "  [уже добавлен]" if v["id"] in already else ""
+            extra = ", ".join(str(x) for x in (
+                base,
+                (str(ep) + i18n.tr(" эп.")) if ep else "",
+                reg,
+                (str(f0) + i18n.tr(" Гц")) if f0 else "") if x)
+            mark = i18n.tr("  [уже добавлен]") if v["id"] in already else ""
             self.listbox.insert("end", "%s  —  %s%s" % (v["name"], extra, mark))
             if v["id"] not in already:
                 n_new += 1
         if not found:
-            self.scan_label.configure(text="Голоса Mimicore не найдены (или приложение не установлено). "
-                                           "Импортируй файл .mimivoice/.zip или папку.")
+            self.scan_label.configure(
+                text=i18n.tr("Голоса стандартного приложения не найдены (или приложение не установлено). "
+                             "Импортируй файл .mimivoice/.zip или папку."))
             self.btn_import_mm.configure(state="disabled")
         else:
-            self.scan_label.configure(text="Найдено: %d, новых: %d. Выбери и нажми «Импортировать»."
-                                           % (len(found), n_new))
+            self.scan_label.configure(
+                text=i18n.tr("Найдено: %d, новых: %d. Выбери и нажми «Импортировать».")
+                % (len(found), n_new))
             if n_new == 0:
                 self.btn_import_mm.configure(state="disabled")
 
@@ -168,30 +254,34 @@ class AddVoiceDialog(tk.Toplevel):
         try:
             res = voices.import_voice(source, name=name, make_default=True)
         except Exception as e:  # noqa: BLE001
-            messagebox.showerror("Добавить голос", "Не удалось импортировать:\n%s" % e, parent=self)
+            messagebox.showerror(i18n.tr("Добавить голос"),
+                                 i18n.tr("Не удалось импортировать:\n%s") % e, parent=self)
             return
-        self.app.say("[voices] добавлен голос: %s (%s)" % (res["name"], res["id"]))
-        self.app.q.put(("status", "Голос добавлен: %s" % res["name"]))
+        self.app.say(i18n.tr("[voices] добавлен голос: %s (%s)") % (res["name"], res["id"]))
+        self.app.q.put(("status_pair", ("Голос добавлен: %s" % res["name"],
+                                        "Voice added: %s" % res["name"], "ok")))
         self.app.refresh_voices(select=res["id"])
         self.destroy()
 
     def _import_selected(self):
         sel = self.listbox.curselection()
         if not sel:
-            messagebox.showinfo("Добавить голос", "Выбери голос в списке.", parent=self)
+            messagebox.showinfo(i18n.tr("Добавить голос"), i18n.tr("Выбери голос в списке."), parent=self)
             return
         v = self.found[sel[0]]
         self._do_import(v["path"], default_name=v["name"])
 
     def _import_file(self):
         path = filedialog.askopenfilename(
-            parent=self, title="Выбери файл голоса",
-            filetypes=[("Голос RVC / архив", "*.mimivoice *.zip"), ("Все файлы", "*.*")])
+            parent=self, title=i18n.tr("Выбери файл голоса"),
+            filetypes=[(i18n.tr("Голос RVC / архив"), "*.mimivoice *.zip"),
+                       (i18n.tr("Все файлы"), "*.*")])
         if path:
             self._do_import(path)
 
     def _import_folder(self):
-        path = filedialog.askdirectory(parent=self, title="Выбери папку с голосом (где лежит voice.onnx)")
+        path = filedialog.askdirectory(
+            parent=self, title=i18n.tr("Выбери папку с голосом (где лежит voice.onnx)"))
         if path:
             self._do_import(path)
 
@@ -203,7 +293,8 @@ class VoiceStudio(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app)
         self.app = app
-        _style_dialog(self, "Создать голос — обучение", "860x700")
+        _style_dialog(self, i18n.tr("Создать голос — обучение"), "880x720")
+        _style_ttk(self)
         self.session: tm.TrainSession | None = None
         self.recording = False
         self._rec_stop = threading.Event()
@@ -231,79 +322,94 @@ class VoiceStudio(tk.Toplevel):
         except queue.Empty:
             pass
         except Exception as e:  # noqa: BLE001
-            self._say("ошибка окна обучения: %r" % (e,))
+            self._say(i18n.tr("ошибка окна обучения: %r") % (e,))
 
     # ---------- layout ----------
     def _build(self):
-        tk.Label(self, text="Создать новый голос (RVC v2, 48 кГц, база TITAN Medium)",
-                 bg=BG, fg="#fff", font=(FONT, 14, "bold")).pack(anchor="w", padx=16, pady=(12, 0))
-        tk.Label(self, text="Нужно 3–15 минут чистой речи одного человека: читай текст или говори свободно, "
-                            "без музыки, эха и других голосов. Записи с микрофона или файлы (.wav/.mp3/.flac/.ogg/.m4a).",
-                 bg=BG, fg=DIM, font=(FONT, 9), wraplength=820, justify="left").pack(anchor="w", padx=16, pady=(2, 6))
+        tk.Label(self, text=i18n.tr("Создать новый голос (RVC v2, 48 кГц, база TITAN Medium)"),
+                 bg=BG, fg=FG, font=(FONT, 14, "bold")).pack(anchor="w", padx=18, pady=(14, 0))
+        tk.Label(
+            self,
+            text=i18n.tr("Нужно 3–15 минут чистой речи одного человека: читай текст или говори свободно, "
+                         "без музыки, эха и других голосов. Записи с микрофона или файлы (.wav/.mp3/.flac/.ogg/.m4a)."),
+            bg=BG, fg=DIM, font=(FONT, 9), wraplength=830, justify="left",
+        ).pack(anchor="w", padx=18, pady=(2, 8))
 
         # --- name row
         top = ttk.Frame(self)
-        top.pack(fill="x", padx=16, pady=4)
-        ttk.Label(top, text="Название голоса:").pack(side="left")
+        top.pack(fill="x", padx=18, pady=4)
+        ttk.Label(top, text=i18n.tr("Название голоса:")).pack(side="left")
         self.name_var = tk.StringVar(value="")
         self.name_entry = ttk.Entry(top, textvariable=self.name_var, width=34)
-        self.name_entry.pack(side="left", padx=6)
-        ttk.Label(top, text="(например: «Мой голос»)", style="Status.TLabel").pack(side="left")
+        self.name_entry.pack(side="left", padx=8)
+        ttk.Label(top, text=i18n.tr("(например: «Мой голос»)"), style="Status.TLabel").pack(side="left")
 
         # --- recordings
-        rec = ttk.LabelFrame(self, text="  Записи  ")
-        rec.pack(fill="both", expand=True, padx=16, pady=6)
-        self.files_box = tk.Listbox(rec, bg="#0c0d10", fg=FG, selectbackground=ACCENT,
-                                    height=7, font=(MONO, 9), relief="flat", highlightthickness=0)
-        self.files_box.pack(fill="both", expand=True, padx=8, pady=(6, 4))
+        rec = ttk.LabelFrame(self, text="  " + i18n.tr("Записи") + "  ")
+        rec.pack(fill="both", expand=True, padx=18, pady=8)
+        self.files_box = tk.Listbox(rec, bg=theme.INPUT_BG, fg=FG,
+                                    selectbackground=theme.PRIMARY_FILL, selectforeground=theme.PRIMARY_TEXT,
+                                    height=7, font=(MONO, 9), relief="flat",
+                                    highlightthickness=1, highlightbackground=theme.BORDER,
+                                    highlightcolor=theme.BORDER_STRONG, activestyle="none")
+        self.files_box.pack(fill="both", expand=True, padx=10, pady=(8, 6))
         btns = ttk.Frame(rec)
-        btns.pack(fill="x", padx=8, pady=(0, 8))
-        self.btn_rec = ttk.Button(btns, text="🎤 Записать с микрофона", command=self._toggle_record)
+        btns.pack(fill="x", padx=10, pady=(0, 8))
+        self.btn_rec = ttk.Button(btns, text=i18n.tr("🎤 Записать с микрофона"),
+                                  command=self._toggle_record, style="Accent.TButton")
         self.btn_rec.pack(side="left")
-        ttk.Button(btns, text="📁 Добавить файлы…", command=self._add_files).pack(side="left", padx=6)
-        ttk.Button(btns, text="📂 Добавить папку…", command=self._add_folder).pack(side="left")
-        ttk.Button(btns, text="🗑 Убрать выбранное", command=self._remove_selected).pack(side="left", padx=6)
-        self.stats_label = tk.Label(rec, text="Пока нет записей.", bg=BG, fg=DIM,
+        ttk.Button(btns, text=i18n.tr("📁 Добавить файлы…"), command=self._add_files).pack(side="left", padx=8)
+        ttk.Button(btns, text=i18n.tr("📂 Добавить папку…"), command=self._add_folder).pack(side="left")
+        ttk.Button(btns, text=i18n.tr("🗑 Убрать выбранное"),
+                   command=self._remove_selected).pack(side="left", padx=8)
+        self.stats_label = tk.Label(rec, text=i18n.tr("Пока нет записей."), bg=BG, fg=DIM,
                                     font=(FONT, 9), anchor="w", justify="left")
-        self.stats_label.pack(fill="x", padx=8, pady=(0, 8))
+        self.stats_label.pack(fill="x", padx=10, pady=(0, 10))
 
         # --- options
-        opt = ttk.LabelFrame(self, text="  Качество обучения  ")
-        opt.pack(fill="x", padx=16, pady=6)
+        opt = ttk.LabelFrame(self, text="  " + i18n.tr("Качество обучения") + "  ")
+        opt.pack(fill="x", padx=18, pady=8)
         row = ttk.Frame(opt)
-        row.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(row, text="Уровень:").grid(row=0, column=0, sticky="w")
-        self.quality_var = tk.StringVar(value=QUALITY_LABELS[1])
-        self.quality_box = ttk.Combobox(row, textvariable=self.quality_var, width=46,
-                                        values=QUALITY_LABELS, state="readonly")
-        self.quality_box.grid(row=0, column=1, sticky="w", padx=6)
+        row.pack(fill="x", padx=10, pady=(8, 6))
+        ttk.Label(row, text=i18n.tr("Уровень:")).grid(row=0, column=0, sticky="w")
+        self.quality_var = tk.StringVar(value=_quality_label("good"))
+        self.quality_box = ttk.Combobox(row, textvariable=self.quality_var, width=52,
+                                        values=_quality_labels(), state="readonly")
+        self.quality_box.grid(row=0, column=1, sticky="w", padx=8)
         self.quality_box.bind("<<ComboboxSelected>>", self._on_quality)
-        ttk.Label(row, text="Эпох:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(row, text=i18n.tr("Эпох:")).grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.epochs_var = tk.IntVar(value=tm.QUALITY["good"]["epochs"])
         self.epochs_spin = ttk.Spinbox(row, from_=10, to=600, increment=10, width=8,
                                        textvariable=self.epochs_var)
-        self.epochs_spin.grid(row=1, column=1, sticky="w", padx=6, pady=(6, 0))
-        ttk.Label(row, text="База: TITAN Medium, обучение на Colab T4. "
-                            "Время: 60 эпох ≈ 10–25 мин, 150 ≈ 30–60 мин, 250 ≈ 1–2 ч (зависит от длины записей).",
-                  style="Status.TLabel").grid(row=2, column=1, sticky="w", padx=6, pady=(4, 0))
+        self.epochs_spin.grid(row=1, column=1, sticky="w", padx=8, pady=(6, 0))
+        ttk.Label(
+            row,
+            text=i18n.tr("База: TITAN Medium, обучение на Colab T4. "
+                         "Время: 60 эпох ≈ 10–25 мин, 150 ≈ 30–60 мин, 250 ≈ 1–2 ч (зависит от длины записей)."),
+            style="Status.TLabel",
+        ).grid(row=2, column=1, sticky="w", padx=8, pady=(4, 0))
         self._on_quality()
 
         # --- actions
         act = ttk.Frame(self)
-        act.pack(fill="x", padx=16, pady=(6, 2))
-        self.btn_start = ttk.Button(act, text="▶  Начать обучение", style="Accent.TButton", command=self._start)
+        act.pack(fill="x", padx=18, pady=(6, 2))
+        self.btn_start = ttk.Button(act, text=i18n.tr("▶  Начать обучение"), style="Accent.TButton",
+                                    command=self._start)
         self.btn_start.pack(side="left")
-        self.btn_cancel = ttk.Button(act, text="■  Отменить обучение", command=self._cancel, state="disabled")
+        self.btn_cancel = ttk.Button(act, text=i18n.tr("■  Отменить обучение"), command=self._cancel,
+                                     state="disabled")
         self.btn_cancel.pack(side="left", padx=8)
-        ttk.Button(act, text="Закрыть", command=self._on_close).pack(side="right")
+        ttk.Button(act, text=i18n.tr("Закрыть"), command=self._on_close).pack(side="right")
         self.state_label = tk.Label(act, text="", bg=BG, fg=FG, font=(FONT, 9))
         self.state_label.pack(side="left", padx=10)
         self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
-        self.progress.pack(fill="x", padx=16, pady=(4, 6))
+        self.progress.pack(fill="x", padx=18, pady=(4, 8))
 
-        self.log = tk.Text(self, bg="#0c0d10", fg="#d7dae0", insertbackground="#fff",
-                           font=(MONO, 9), relief="flat", height=10, wrap="word")
-        self.log.pack(fill="both", expand=True, padx=16, pady=(0, 12))
+        self.log = tk.Text(self, bg=theme.TEXTBOX_BG, fg=theme.TEXTBOX_FG, insertbackground=FG,
+                           font=(MONO, 9), relief="flat", height=10, wrap="word",
+                           highlightthickness=1, highlightbackground=theme.BORDER,
+                           highlightcolor=theme.BORDER_STRONG)
+        self.log.pack(fill="both", expand=True, padx=18, pady=(0, 14))
 
     def _say(self, msg: str):
         self.log.insert("end", msg + "\n")
@@ -313,7 +419,7 @@ class VoiceStudio(tk.Toplevel):
     def _quality_key(self) -> str:
         label = self.quality_var.get()
         for k in tm.QUALITY_ORDER:
-            if label.startswith(tm.QUALITY[k]["label"]):
+            if label.startswith(tm.QUALITY[k]["label"]) or label.startswith(_quality_label(k)):
                 return k
         return "custom"
 
@@ -327,29 +433,31 @@ class VoiceStudio(tk.Toplevel):
     def _refresh_files(self):
         self.files_box.delete(0, "end")
         for f in self._files:
-            self.files_box.insert("end", "%-11s %6.1f с   %s" % (f["name"], f.get("duration", 0), f.get("source", "")))
+            self.files_box.insert("end", "%-11s %6.1f %s   %s" % (
+                f["name"], f.get("duration", 0), i18n.tr("с"), f.get("source", "")))
         count = len(self._files)
         dur = sum(f.get("duration", 0) for f in self._files)
         speech = sum(f.get("speech_s", 0) for f in self._files)
         if not count:
-            self.stats_label.configure(text="Пока нет записей.", fg=DIM)
+            self.stats_label.configure(text=i18n.tr("Пока нет записей."), fg=DIM)
             return
         summary = {"count": count, "duration_s": dur, "speech_s": speech, "files": self._files}
         war = tm.overall_warnings(summary)
-        txt = "Записей: %d, всего %.0f с, речи ≈ %.0f с." % (count, dur, speech)
+        txt = i18n.tr("Записей: %d, всего %.0f с, речи ≈ %.0f с.") % (count, dur, speech)
         if war:
-            txt += "\n⚠ " + "\n⚠ ".join(war)
-        self.stats_label.configure(text=txt, fg="#f5c451" if war else "#7ee787")
+            txt += "\n⚠ " + "\n⚠ ".join(i18n.tr(w) for w in war)
+        self.stats_label.configure(text=txt, fg=theme.WARN if war else theme.GOOD)
 
     def _add_files(self):
         paths = filedialog.askopenfilenames(
-            parent=self, title="Выбери записи голоса",
-            filetypes=[("Аудио", "*.wav *.flac *.mp3 *.ogg *.m4a *.aac *.opus *.webm"), ("Все файлы", "*.*")])
+            parent=self, title=i18n.tr("Выбери записи голоса"),
+            filetypes=[(i18n.tr("Аудио"), "*.wav *.flac *.mp3 *.ogg *.m4a *.aac *.opus *.webm"),
+                       (i18n.tr("Все файлы"), "*.*")])
         if paths:
             self._import_paths(list(paths))
 
     def _add_folder(self):
-        folder = filedialog.askdirectory(parent=self, title="Папка с записями")
+        folder = filedialog.askdirectory(parent=self, title=i18n.tr("Папка с записями"))
         if not folder:
             return
         paths = []
@@ -360,7 +468,7 @@ class VoiceStudio(tk.Toplevel):
             if len(paths) > 40:
                 break
         if not paths:
-            messagebox.showinfo("Записи", "В папке нет аудиофайлов.", parent=self)
+            messagebox.showinfo(i18n.tr("Записи"), i18n.tr("В папке нет аудиофайлов."), parent=self)
             return
         self._import_paths(paths[:40])
 
@@ -378,7 +486,8 @@ class VoiceStudio(tk.Toplevel):
                     st.update(name=name, size=os.path.getsize(dst), source=os.path.basename(p), path=dst)
                     self._post(lambda st=st: self._add_entry(st))
                 except Exception as e:  # noqa: BLE001
-                    self._post(lambda p=p, e=e: self._say("не удалось добавить %s: %r" % (os.path.basename(p), e)))
+                    self._post(lambda p=p, e=e: self._say(
+                        i18n.tr("не удалось добавить %s: %r") % (os.path.basename(p), e)))
             self._post(self._refresh_files)
 
         threading.Thread(target=work, daemon=True).start()
@@ -409,15 +518,16 @@ class VoiceStudio(tk.Toplevel):
         spec = self.app.mic_var.get().strip()
         idx, name = _resolve_mic(spec)
         if idx is None:
-            messagebox.showwarning("Запись", "Микрофон не найден: %s\nПроверь выбор микрофона в главном окне." % spec, parent=self)
+            messagebox.showwarning(
+                i18n.tr("Запись"),
+                i18n.tr("Микрофон не найден: %s\nПроверь выбор микрофона в главном окне.") % spec,
+                parent=self)
             return
-        for f in self._files:
-            pass
         self.recording = True
         self._rec_stop.clear()
         self._rec_chunks = []
-        self.btn_rec.configure(text="■ Стоп записи")
-        self._say("Запись с микрофона: %s — говори текст (нажми «Стоп записи», когда закончишь)…" % name)
+        self.btn_rec.configure(text=i18n.tr("■ Стоп записи"))
+        self._say(i18n.tr("Запись с микрофона: %s — говори текст (нажми «Стоп записи», когда закончишь)…") % name)
         self._rec_thread = threading.Thread(target=self._record_worker, args=(idx,), daemon=True)
         self._rec_thread.start()
 
@@ -448,54 +558,61 @@ class VoiceStudio(tk.Toplevel):
             st.stop()
             st.close()
             if not chunks:
-                self._post(lambda: self._say("Запись пустая (микрофон молчит)."))
+                self._post(lambda: self._say(i18n.tr("Запись пустая (микрофон молчит).")))
                 return
             x = np.concatenate(chunks)
             dur = x.size / sr
             npeaks = peak[0]
             if npeaks < 0.003:
-                self._post(lambda npeaks=npeaks: self._say("Запись получилась тихой (пик %.4f) — проверь микрофон." % npeaks))
+                self._post(lambda npeaks=npeaks: self._say(
+                    i18n.tr("Запись получилась тихой (пик %.4f) — проверь микрофон.") % npeaks))
             x = tm.resample_to(x, sr, 48000)
             x = tm.normalize_audio(x)
             dst = os.path.join(self._tmpdir, "rec_%s.wav" % time.strftime("%H%M%S"))
             tm.write_wav(dst, x, 48000)
             stt = tm.audio_stats(dst)
             stt.update(name="rec", size=os.path.getsize(dst),
-                       source="запись с микрофона (%.0f с)" % dur, path=dst)
-            self._post(lambda stt=stt, dur=dur, npeaks=npeaks: (self._add_entry(stt), self._say("Записано %.0f с (пик %.2f)." % (dur, npeaks))))
+                       source=i18n.tr("запись с микрофона (%.0f с)") % dur, path=dst)
+            self._post(lambda stt=stt, dur=dur, npeaks=npeaks: (
+                self._add_entry(stt),
+                self._say(i18n.tr("Записано %.0f с (пик %.2f).") % (dur, npeaks))))
         except Exception as e:  # noqa: BLE001
-            self._post(lambda e=e: self._say("Ошибка записи: %r" % (e,)))
+            self._post(lambda e=e: self._say(i18n.tr("Ошибка записи: %r") % (e,)))
         finally:
             self._post(self._record_done)
 
     def _record_done(self):
         self.recording = False
-        self.btn_rec.configure(text="🎤 Записать с микрофона")
+        self.btn_rec.configure(text=i18n.tr("🎤 Записать с микрофона"))
 
     # ---------- training ----------
     def _start(self):
         if self.session and self.session.state in ("setup", "starting", "running", "importing", "switching"):
             return
         if not self._files:
-            messagebox.showinfo("Обучение", "Сначала добавь записи (микрофон или файлы).", parent=self)
+            messagebox.showinfo(i18n.tr("Обучение"),
+                                i18n.tr("Сначала добавь записи (микрофон или файлы)."), parent=self)
             return
-        name = self.name_var.get().strip() or "Мой голос"
+        name = self.name_var.get().strip() or i18n.tr("Мой голос")
         try:
             epochs = int(self.epochs_var.get())
         except Exception:
             epochs = 150
         if epochs < 10:
-            messagebox.showinfo("Обучение", "Минимум 10 эпох.", parent=self)
+            messagebox.showinfo(i18n.tr("Обучение"), i18n.tr("Минимум 10 эпох."), parent=self)
             return
         summary = {"count": len(self._files), "duration_s": sum(f.get("duration", 0) for f in self._files),
                    "speech_s": sum(f.get("speech_s", 0) for f in self._files), "files": self._files}
         if summary["duration_s"] < 60:
-            if not messagebox.askyesno("Обучение", "Записей всего %.0f с — голос может получиться плохим.\nВсё равно начать?"
-                                       % summary["duration_s"], parent=self):
+            if not messagebox.askyesno(
+                    i18n.tr("Обучение"),
+                    i18n.tr("Записей всего %.0f с — голос может получиться плохим.\nВсё равно начать?")
+                    % summary["duration_s"], parent=self):
                 return
         if self.session and self.session.state == "done":
             self.session = None
-        self._say("=== Старт: %s | %d записей, %.0f с | %d эпох ===" % (name, summary["count"], summary["duration_s"], epochs))
+        self._say(i18n.tr("=== Старт: %s | %d записей, %.0f с | %d эпох ===")
+                  % (name, summary["count"], summary["duration_s"], epochs))
         self.btn_start.configure(state="disabled")
         self.btn_cancel.configure(state="normal")
         self.progress.configure(value=0)
@@ -509,15 +626,17 @@ class VoiceStudio(tk.Toplevel):
                 url, acc = tm.server_for_training()
                 if not url:
                     # no live T4 yet: bring one up via the Colab runtime helper
-                    self._post(lambda: self._say("Colab T4 ещё не поднят — поднимаю (1–3 мин)…"))
+                    self._post(lambda: self._say(i18n.tr("Colab T4 ещё не поднят — поднимаю (1–3 мин)…")))
                     voice_hint = voices.default_voice()
-                    res = wc.bringup(0, voice_hint, log=lambda m: self._post(lambda m=m: self._say("[colab] " + m)))
+                    res = wc.bringup(0, voice_hint, log=lambda m: self._post(
+                        lambda m=m: self._say("[colab] " + i18n.external(m))))
                     if not res.get("ok"):
                         self._post(lambda res=res: self._fail(
-                            "Не удалось поднять Colab T4: %s. Попробуй «▶ Запустить голос» в главном окне." % res.get("error")))
+                            i18n.tr("Не удалось поднять Colab T4: %s. Попробуй «▶ Запустить голос» в главном окне.")
+                            % res.get("error")))
                         return
                     url, acc = tm.CLOUD_URL, int(res.get("account") or 0)
-                self._post(lambda: self._say("Сервер: %s (аккаунт %s)." % (url, acc)))
+                self._post(lambda: self._say(i18n.tr("Сервер: %s (аккаунт %s).") % (url, acc)))
                 sess = tm.TrainSession(job_id=jid, voice_id=vid, name=name, epochs=epochs, batch=16,
                                        account=acc, server_url=url, make_default=True)
                 self.session = sess
@@ -530,8 +649,8 @@ class VoiceStudio(tk.Toplevel):
         threading.Thread(target=work, daemon=True).start()
 
     def _fail(self, msg):
-        self._say("ОШИБКА: " + msg)
-        self.state_label.configure(text="Ошибка")
+        self._say(i18n.tr("ОШИБКА: ") + msg)
+        self.state_label.configure(text=i18n.tr("Ошибка"))
         self.btn_start.configure(state="normal")
         self.btn_cancel.configure(state="disabled")
 
@@ -539,7 +658,7 @@ class VoiceStudio(tk.Toplevel):
         # stream new log lines
         shown = getattr(self, "_log_shown", 0)
         while shown < len(s.log):
-            self._say(s.log[shown])
+            self._say(i18n.external(s.log[shown]))
             shown += 1
         self._log_shown = shown
         state = s.state
@@ -549,7 +668,7 @@ class VoiceStudio(tk.Toplevel):
                 self.progress.start(12)
             except Exception:
                 pass
-            self.state_label.configure(text="Подготовка движка на T4…")
+            self.state_label.configure(text=i18n.tr("Подготовка движка на T4…"))
         elif state in ("starting", "running", "importing", "switching"):
             try:
                 self.progress.stop()
@@ -562,13 +681,13 @@ class VoiceStudio(tk.Toplevel):
             if state == "running" and s.epochs:
                 pct += 100.0 * min(s.epoch, s.epochs) / s.epochs / s.steps
             self.progress.configure(value=min(99, pct))
-            txt = state
+            txt = i18n.tr(state)
             if s.step:
-                txt = "шаг %d/%d" % (s.step, s.steps)
+                txt = i18n.tr("шаг %d/%d") % (s.step, s.steps)
             if s.epoch:
-                txt += " | эпоха %d/%d" % (s.epoch, s.epochs)
+                txt += i18n.tr(" | эпоха %d/%d") % (s.epoch, s.epochs)
             if s.eta_s:
-                txt += " | осталось ~%d мин" % max(1, round(s.eta_s / 60))
+                txt += i18n.tr(" | осталось ~%d мин") % max(1, round(s.eta_s / 60))
             self.state_label.configure(text=txt)
         elif state == "failed":
             try:
@@ -576,18 +695,18 @@ class VoiceStudio(tk.Toplevel):
             except Exception:
                 pass
             self.progress.configure(mode="determinate", value=0)
-            self.state_label.configure(text="Ошибка")
+            self.state_label.configure(text=i18n.tr("Ошибка"))
             self.btn_start.configure(state="normal")
             self.btn_cancel.configure(state="disabled")
             if s.error:
-                self._say("ОШИБКА: " + s.error)
+                self._say(i18n.tr("ОШИБКА: ") + i18n.external(s.error))
         elif state == "cancelled":
             try:
                 self.progress.stop()
             except Exception:
                 pass
             self.progress.configure(mode="determinate", value=0)
-            self.state_label.configure(text="Отменено")
+            self.state_label.configure(text=i18n.tr("Отменено"))
             self.btn_start.configure(state="normal")
             self.btn_cancel.configure(state="disabled")
 
@@ -597,10 +716,10 @@ class VoiceStudio(tk.Toplevel):
         except Exception:
             pass
         self.progress.configure(mode="determinate", value=100)
-        self.state_label.configure(text="Готово: %s" % s.name)
+        self.state_label.configure(text=i18n.tr("Готово: %s") % s.name)
         self.btn_start.configure(state="normal")
         self.btn_cancel.configure(state="disabled")
-        self._say("=== ГОТОВО: голос «%s» добавлен и выбран ===" % s.name)
+        self._say(i18n.tr("=== ГОТОВО: голос «%s» добавлен и выбран ===") % s.name)
         # after training, recordings are no longer needed in the staging folder
         self.app.refresh_voices(select=s.voice_id)
         if not self._closed:
@@ -609,12 +728,13 @@ class VoiceStudio(tk.Toplevel):
     def _offer_close(self):
         if self._closed:
             return
-        if messagebox.askyesno("Обучение", "Голос установлен. Закрыть окно обучения?", parent=self):
+        if messagebox.askyesno(i18n.tr("Обучение"),
+                               i18n.tr("Голос установлен. Закрыть окно обучения?"), parent=self):
             self._on_close()
 
     def _cancel(self):
         if self.session:
-            self._say("Отменяю обучение…")
+            self._say(i18n.tr("Отменяю обучение…"))
             self.session.cancel()
             self.btn_cancel.configure(state="disabled")
 
@@ -628,14 +748,15 @@ class VoiceStudio(tk.Toplevel):
                 if self._rec_chunks:
                     x = np.concatenate(self._rec_chunks[-10:])
                     lvl = float(np.abs(x).max())
-                    self.btn_rec.configure(text="■ Стоп записи   %.2f" % lvl)
+                    self.btn_rec.configure(text=i18n.tr("■ Стоп записи   %.2f") % lvl)
             except Exception:
                 pass
         self.after(250, self._tick)
 
     def _on_close(self):
         if self.session and self.session.state in ("setup", "starting", "running", "importing", "switching"):
-            if not messagebox.askyesno("Обучение", "Обучение ещё идёт. Отменить его и закрыть окно?", parent=self):
+            if not messagebox.askyesno(i18n.tr("Обучение"),
+                                       i18n.tr("Обучение ещё идёт. Отменить его и закрыть окно?"), parent=self):
                 return
             self.session.cancel()
             time.sleep(0.2)

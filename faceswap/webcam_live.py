@@ -19,6 +19,31 @@ content refreshes at the model's speed.
 """
 from __future__ import annotations
 
+# Lazy localisation hook (English default UI; Russian on switch).
+try:  # pragma: no cover
+    import os as _os
+    import sys as _sys
+    _ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    if _ROOT not in _sys.path:
+        _sys.path.insert(0, _ROOT)
+    from vl import i18n as _i18n
+except Exception:  # noqa: BLE001
+    _i18n = None
+
+
+def _wtr(ru: str, *args) -> str:
+    """Translate a webcam hint/status template for the current UI language."""
+    try:
+        if _i18n is None:
+            return ru % args if args else ru
+        return _i18n.trf(ru, *args) if args else _i18n.tr(ru)
+    except Exception:  # noqa: BLE001
+        try:
+            return ru % args if args else ru
+        except Exception:  # noqa: BLE001
+            return ru
+
+
 import os
 import subprocess
 import sys
@@ -155,14 +180,14 @@ def _virtual_cam_backends() -> Tuple[str, ...]:
 def _virtual_cam_hint() -> str:
     p = _platform_name()
     if p == "windows":
-        return ("Установите/запустите OBS Studio 30+ (драйвер «OBS Virtual Camera») "
-                "или выберите вывод «Превью в окне».")
+        return _wtr("Установите/запустите OBS Studio 30+ (драйвер «OBS Virtual Camera») "
+                    "или выберите вывод «Превью в окне».")
     if p == "macos":
-        return ("Установите/запустите OBS Studio (виртуальная камера OBS) или "
-                "выберите вывод «Превью в окне».")
-    return ("Установите OBS Studio (виртуальная камера OBS) или модуль v4l2loopback "
-            "(например: sudo modprobe v4l2loopback video_nr=10 card_label=\"OBS Virtual Camera\" "
-            "exclusive_caps=1) и выберите «Превью в окне», если камера недоступна.")
+        return _wtr("Установите/запустите OBS Studio (виртуальная камера OBS) или "
+                    "выберите вывод «Превью в окне».")
+    return _wtr("Установите OBS Studio (виртуальная камера OBS) или модуль v4l2loopback "
+                "(например: sudo modprobe v4l2loopback video_nr=10 card_label=\"OBS Virtual Camera\" "
+                "exclusive_caps=1) и выберите «Превью в окне», если камера недоступна.")
 
 
 def virtual_camera_display_name() -> str:
@@ -172,27 +197,27 @@ def virtual_camera_display_name() -> str:
         return "OBS Virtual Camera"
     if p == "macos":
         return "OBS Virtual Camera"
-    return "виртуальная камера (v4l2loopback / OBS)"
+    return _wtr("виртуальная камера (v4l2loopback / OBS)")
 
 
 def virtual_camera_receiver_hint() -> str:
     """Hint shown above the webcam tab: which camera to pick in the receiver."""
     p = _platform_name()
     if p == "windows":
-        return ("Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
-                "выберите «Виртуальная камера», а в приложении-получателе укажите камеру "
-                "«OBS Virtual Camera». Нужен установленный OBS Studio (драйвер виртуальной камеры). "
-                "На 4 ГБ GPU лицо обновляется ~2–4 раза/с, превью идёт плавно "
-                "(трекинг LK + асинхронный свап).")
+        return _wtr("Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
+                    "выберите «Виртуальная камера», а в приложении-получателе укажите камеру "
+                    "«OBS Virtual Camera». Нужен установленный OBS Studio (драйвер виртуальной камеры). "
+                    "На 4 ГБ GPU лицо обновляется ~2–4 раза/с, превью идёт плавно "
+                    "(трекинг LK + асинхронный свап).")
     if p == "macos":
-        return ("Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
-                "выберите «Виртуальная камера» (нужен OBS Studio с виртуальной камерой OBS), "
-                "а в приложении-получателе укажите «OBS Virtual Camera». "
+        return _wtr("Совет: чтобы OBS / Discord / игры видели заменённое лицо как веб-камеру, "
+                    "выберите «Виртуальная камера» (нужен OBS Studio с виртуальной камерой OBS), "
+                    "а в приложении-получателе укажите «OBS Virtual Camera». "
+                    "Если виртуальная камера недоступна — используйте «Превью в окне».")
+    return _wtr("Совет: для трансляции заменённого лица в Discord/OBS/игры выберите "
+                "«Виртуальная камера» (нужен OBS Studio или v4l2loopback; в приложении-получателе "
+                "укажите «OBS Virtual Camera» / устройство v4l2loopback). "
                 "Если виртуальная камера недоступна — используйте «Превью в окне».")
-    return ("Совет: для трансляции заменённого лица в Discord/OBS/игры выберите "
-            "«Виртуальная камера» (нужен OBS Studio или v4l2loopback; в приложении-получателе "
-            "укажите «OBS Virtual Camera» / устройство v4l2loopback). "
-            "Если виртуальная камера недоступна — используйте «Превью в окне».")
 
 
 def _open_virtual_cam(width: int, height: int, fps: float, backend: Optional[str] = None):
@@ -221,7 +246,7 @@ def virtual_camera_available() -> Tuple[bool, str]:
     try:
         import pyvirtualcam  # noqa: F401
     except Exception as exc:
-        return False, f"pyvirtualcam не установлен: {exc}"
+        return False, _wtr("pyvirtualcam не установлен: %s", exc)
     try:
         cam, backend = _open_virtual_cam(64, 64, 10)
         dev = cam.device
@@ -229,8 +254,7 @@ def virtual_camera_available() -> Tuple[bool, str]:
         return True, f"{dev} ({backend})"
     except Exception as exc:
         return False, (
-            "Виртуальная камера недоступна: "
-            f"{exc}. {_virtual_cam_hint()}"
+            _wtr("Виртуальная камера недоступна: %s. %s", exc, _virtual_cam_hint())
         )
 
 
@@ -242,13 +266,13 @@ class VirtualCameraOutput:
         try:
             import pyvirtualcam  # noqa: F401
         except Exception as exc:
-            raise VirtualCameraError(f"pyvirtualcam не установлен: {exc}") from exc
+            raise VirtualCameraError(_wtr("pyvirtualcam не установлен: %s", exc)) from exc
         try:
             self.cam, self.backend = _open_virtual_cam(width, height, fps, backend)
         except Exception as exc:
             raise VirtualCameraError(
-                "Виртуальная камера недоступна. " + _virtual_cam_hint() +
-                f" Техническая причина: {exc}"
+                _wtr("Виртуальная камера недоступна. %s Техническая причина: %s",
+                     _virtual_cam_hint(), exc)
             ) from exc
         self.device = getattr(self.cam, "device", "OBS Virtual Camera")
         self.width = int(width)
@@ -366,7 +390,7 @@ def run_webcam(
             status(f"DLC-режим недоступен: {exc}")
             look_opts = None
     try:
-        status("Подготовка камеры…")
+        status(_wtr("Подготовка камеры…"))
         engine._prepare_det_size(det_size)
         _, faces = engine.detect_source_faces(source_path)
         if not faces:
@@ -384,7 +408,7 @@ def run_webcam(
 
         use_obs = output_mode == "obs" or virtual_cam
         if use_obs:
-            status("Открытие виртуальной камеры…")
+            status(_wtr("Открытие виртуальной камеры…"))
             vcam = VirtualCameraOutput(width=640, height=480, fps=virtual_fps)
 
         cap = _open_capture(camera_index)
@@ -464,7 +488,7 @@ def run_webcam(
         last_frame_gray = None
         track_rate = 0
         prev_out = None
-        status("Камера запущена. q или ESC — выход.")
+        status(_wtr("Камера запущена. q или ESC — выход."))
         while True:
             if stop.is_set():
                 break
@@ -589,7 +613,7 @@ def run_webcam(
                 try:
                     vcam.send(out)
                 except Exception as exc:
-                    raise VirtualCameraError(f"Виртуальная камера: {exc}") from exc
+                    raise VirtualCameraError(_wtr("Виртуальная камера: %s", exc)) from exc
             if frame_cb is not None:
                 try:
                     frame_cb(out, fps)
@@ -625,13 +649,13 @@ def run_webcam(
             "detect_every": detect_every,
         }
         res.message = (
-            f"Камера остановлена: {frames} кадров, {res.elapsed_s:.1f} с, "
-            f"{res.fps:.1f} fps, свапов: {res.faces_swapped}"
-            if res.ok else "Камера не отдала ни одного кадра"
+            _wtr("Камера остановлена: %d кадров, %.1f с, %.1f fps, свапов: %d",
+                 frames, res.elapsed_s, res.fps, res.faces_swapped)
+            if res.ok else _wtr("Камера не отдала ни одного кадра")
         )
         return res
     except Exception as exc:
-        res.message = f"Ошибка камеры: {exc}"
+        res.message = _wtr("Ошибка камеры: %s", exc)
         res.error = str(exc)
         return res
     finally:

@@ -120,13 +120,19 @@ QUALITY_PRESETS = {
     "Выше на октаву": {"pitch": 12.0, "index_rate": 1.0, "protect": 0.33},
 }
 
-# Legacy preset names from the original launcher: transparently migrated so an
-# old settings.json keeps working.
-_LEGACY_PRESET_ALIASES = {"Как в Mimicore": "Сбалансированный"}
+# Legacy preset names from older launchers: transparently migrated so an old
+# settings.json keeps working.  Any "как в …" / "like …" preset refers to the
+# historical default preset and maps to the balanced one.
+_LEGACY_PRESET_ALIASES = {"Как в стандарте": "Сбалансированный"}
 
 
 def normalize_preset(name: str) -> str:
-    return _LEGACY_PRESET_ALIASES.get(name, name)
+    if name in _LEGACY_PRESET_ALIASES:
+        return _LEGACY_PRESET_ALIASES[name]
+    low = (name or "").strip().lower()
+    if low.startswith("как в ") or low.startswith("like "):
+        return "Сбалансированный"
+    return name
 
 
 def client_control(settings: dict) -> dict:

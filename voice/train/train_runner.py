@@ -18,29 +18,35 @@ Job dir layout (on the runtime):
 
 Cross-machine checkpoint resume (T4 VMs are killed after ~10-30 min idle or when the
 Colab time runs out; a new T4 gets a fresh VM):
-  * The PC keeps the latest checkpoint set in voice/train_jobs/<job_id>/ckpt/:
-    per epoch save the standard trainer writes G_*/D_* (all weights + optimizer
-    state, ~400-600 MB each), <name>_<epoch>e_<step>s.pth (generator weights for
-    export, ~60 MB), config.json, model_info.json, training_data.json and an
-    `epoch.txt` progress note.  On resume Applio's train.py loads
-    latest_checkpoint_path(run_dir, "D_*.pth") / ("G_*.pth") and continues from the
-    next epoch; standard_train.py sees G_*/D_* and continues the run.  The export
-    step needs the .index and f0_voiced, which the continuing trainer rebuilds
-    from the dataset (sliced_audios/f0/extracted are cleared on continue, then
-    re-created), and `_<epoch>e_<step>s.pth`, which Applio writes for every epoch
-    >= 20% of the run and always on the last epoch (the best-checkpoint selector
-    uses those file names plus the eval/ tensorboard events).
-  * Before launching standard_train.py the runner PULLS that checkpoint set from
-    the PC into runs/<name>/ and only then launches the trainer (no --fresh when a
-    checkpoint is present).  Checkpoints are written by a helper thread WHILE the
-    trainer runs: a save is copied to a staging dir only when G_*/D_*/.pth files
-    are complete (size-stable for 2 s), so a file the trainer is still writing is
-    never uploaded.
-  * Uploads go to the PC's 19002 receiver (POST /train_ckpt?job_id=..&name=..),
-    streamed with urllib; a small `epoch.txt` note ("epoch=N/<total> job=<id>")
-    is uploaded only after the big files of that generation are stored, so the PC
-    can restore the last COMPLETE checkpoint.  Throttled: a new epoch upload at
-    most once per --ckpt-interval seconds (default 90; 0 disables uploads).
+  * Applio runs with save_only_latest=True: its G_/D_ pair always has the SAME
+    names (G_2333333.pth / D_2333333.pth, ~430-450 MB each with optimizer state)
+    and is overwritten in place every save_every epochs.  The per-epoch export
+    weights <name>_<epoch>e_<step>s.pth (~60 MB, new file per save) carry the
+    epoch; standard_train.py ticks Best-checkpoint selection needs those weights
+    + eval/ tensorboard events + the index, and the index/f0_voiced are rebuilt
+    on continue (applio clears sliced_audios/f0/extracted, standard_train.py
+    re-extracts).
+  * The PC keeps the latest checkpoint set in voice/train_jobs/<job_id>/ckpt/
+    under GENERATION-SPECIFIC names: gen<epoch>_<step>__G.pth / __D.pth / __w.pth
+    + config.json/model_info.json/training_data.json/standard_owner.json,
+    published by manifest.json (written AFTER all big files), then epoch.txt.
+    The receiver prunes older generations (keeps current + previous).  Files are
+    copied to a stable staging snapshot only when the G/D/weight sizes did not
+    change for CKPT_STAGING_SECS, so a file the trainer is still writing is
+    never uploaded.  Uploads are allocated at most once per --ckpt-interval
+    seconds (default 90; 0 disables), the first after ~3 s, and one final
+    synchronous attempt runs when the trainer finishes (before voice.zip).
+  * Before launching standard_train.py the runner PULLS the manifest from the PC
+    and restores canonical names into runs/<name>/ (G_2333333.pth, D_2333333.pth,
+    <name>_<e>e_<s>s.pth, config.json, ...), then starts the trainer WITHOUT
+    --fresh when any checkpoint exists.  A local run dir that already continued
+    PAST the PC generation (same-VM restart) is never rolled back: only missing
+    small files are pulled.  Old-format PC checkpoints (G_2333333.pth +
+    <name>_<e>e_<s>s.pth + epoch.txt, no manifest) are still accepted if
+    complete (epoch.txt + G + D present, G not newer than the weight).
+  * Uploads go to the PC's 19002 receiver (POST /train_ckpt?job_id=..&name=..)
+    with curl --data-binary @file (proven on 430-450 MB .pth over the tunnel;
+    http.client streaming is the fallback when curl is missing).
 
 Steps:
   a) pull checkpoint set from PC (if any) into runs/<name>/
@@ -100,18 +106,40 @@ JOB_DIR = Path(".")
 # --------------------------------------------------------------------------- #
 # checkpoint sync constants (match the standard trainer / Applio names)
 # --------------------------------------------------------------------------- #
-CKPT_EPOCH_RE = re.compile(r"^(G|D)_.*\.pth$")
+# Applio is run with save_only_latest=True, so its generator/discriminator pair
+# always has the SAME names (G_2333333.pth / D_2333333.pth, ~430-450 MB each with
+# optimizer state) and is overwritten in place every save_every epochs.  The
+# per-epoch export weights <name>_<epoch>e_<step>s.pth (~60 MB) carry the epoch
+# number and tell us which generation is on disk; the best-checkpoint selector
+# needs those weights + eval/ tensorboard events + the index on resume.
+#
+# Because G_/D_ names never change, the PC copy is stored under a
+# GENERATION-SPECIFIC name ("gen<epoch>_<step>__G.pth"/"...__D.pth") and a small
+# `manifest.json` names the current complete generation.  A new VM reads the
+# manifest and renames the files back to the canonical names (G_2333333.pth ...)
+# that Applio expects.  The epoch note is uploaded last.
 CKPT_WEIGHT_RE = re.compile(r"^(?P<name>.+)_(?P<epoch>\d+)e_(?P<step>\d+)s\.pth$")
-# Small files of the run needed to select/export the best checkpoint on resume.
 CKPT_SMALL_FILES = ("config.json", "model_info.json", "training_data.json", "standard_owner.json", "epoch.txt")
 CKPT_NOTE = "epoch.txt"
 CKPT_NOTE_RE = re.compile(r"^epoch=(\d+)/(\d+)\s+job=(\S+)")
+CKPT_MANIFEST = "manifest.json"
 CKPT_PULL_ORDER = ("config.json", "model_info.json", "training_data.json", "standard_owner.json")
-CKPT_PULL_MAX = 64          # at most this many files pulled on resume (newest first)
-CKPT_UPLOAD_MAX = 8         # cap per generation: note + small files + latest pth pair + weight
 CKPT_STAGING_SECS = 2.0     # a file must keep the same size this long to count as finished
-CKPT_HTTP_TIMEOUT = 600.0   # seconds per upload request (big .pth over the tunnel)
+CKPT_HTTP_TIMEOUT = 600.0   # min seconds per upload request (big .pth over the tunnel)
+CKPT_MIN_RATE_MBPS = 0.6    # timeout budget grows with file size: 817 MB D_* takes 3-10 min
 CKPT_BACKOFF_BASE = 5.0     # retry delay after a failed upload (doubles, capped at 60 s)
+CKPT_FIRST_DELAY = 3.0      # seconds before the first upload attempt after training starts
+
+
+def ckpt_timeout_for(path: Path) -> float:
+    """Per-request timeout: at least CKPT_HTTP_TIMEOUT, and enough for the file
+    at CKPT_MIN_RATE_MBPS (an 817 MB D_*.pth over a busy tunnel needs > 5 min;
+    a fixed 300 s cap aborted D_ uploads halfway)."""
+    try:
+        mb = Path(path).stat().st_size / 1e6
+    except OSError:
+        mb = 0.0
+    return max(CKPT_HTTP_TIMEOUT, 120.0 + mb / CKPT_MIN_RATE_MBPS)
 
 
 def log(msg: str) -> None:
@@ -185,7 +213,9 @@ def kill_child() -> None:
 
 # --------------------------------------------------------------------------- #
 # shared HTTP helpers (PC static server 19000 + upload receiver 19002 over the
-# reverse SSH tunnel; pure urllib, no curl dependency for checkpoints)
+# reverse SSH tunnel).  Checkpoint uploads use curl (it streams the body with
+# Content-Length and is proven on real 430-450 MB .pth files); http.client is
+# the fallback when curl is missing; urllib is used for small GETs and pulls.
 # --------------------------------------------------------------------------- #
 def http_get_bytes(url: str, timeout: float = 60.0, tries: int = 4) -> bytes:
     last = None
@@ -201,38 +231,83 @@ def http_get_bytes(url: str, timeout: float = 60.0, tries: int = 4) -> bytes:
     raise IOError("GET %s failed: %r" % (url, last))
 
 
+def _post_file_curl(url: str, path: Path, timeout: float = CKPT_HTTP_TIMEOUT) -> dict:
+    """POST raw file bytes with curl --data-binary @file; returns parsed JSON."""
+    r = subprocess.run(["curl", "-sS", "-m", str(int(timeout)), "-X", "POST",
+                        "--data-binary", "@" + str(path), "-H", "Content-Type: application/octet-stream",
+                        url], capture_output=True, text=True, timeout=timeout + 20)
+    out = (r.stdout or "").strip()
+    err = (r.stderr or "").strip()
+    try:
+        obj = json.loads(out)
+    except Exception:  # noqa: BLE001
+        obj = None
+    if r.returncode == 0 and isinstance(obj, dict) and obj.get("ok"):
+        return obj
+    raise IOError("curl rc=%d resp=%s err=%s" % (r.returncode, out[:200], err[:120]))
+
+
+def _post_file_httpclient(url: str, path: Path, timeout: float = CKPT_HTTP_TIMEOUT) -> dict:
+    """POST raw file bytes streaming over an explicit Content-Length (http.client)."""
+    import http.client
+
+    u = urllib.parse.urlparse(url)
+    target = (u.path or "/") + ("?" + u.query if u.query else "")
+    size = path.stat().st_size
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        conn.putrequest("POST", target, skip_accept_encoding=True)
+        conn.putheader("Content-Type", "application/octet-stream")
+        conn.putheader("Content-Length", str(size))
+        conn.putheader("User-Agent", "RVC-Colab-Trainer/1.0")
+        conn.putheader("Connection", "close")
+        conn.endheaders()
+        with open(path, "rb") as f:
+            while True:
+                if is_cancelled():
+                    raise KeyboardInterrupt()
+                block = f.read(1 << 20)
+                if not block:
+                    break
+                conn.send(block)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", "replace")
+        try:
+            obj = json.loads(body)
+        except Exception:  # noqa: BLE001
+            obj = None
+        if resp.status == 200 and isinstance(obj, dict) and obj.get("ok"):
+            return obj
+        raise IOError("HTTP %d: %s" % (resp.status, body[:200]))
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def http_post_file(url: str, path: Path, timeout: float = CKPT_HTTP_TIMEOUT, tries: int = 3) -> dict:
     """POST raw file bytes to the PC receiver. Returns the parsed JSON reply.
 
-    Content-Length is set explicitly so the receiver can stream the body to disk.
-    Raises IOError after `tries` failed attempts.
+    curl first (proven on 450 MB .pth over the tunnel), http.client streaming as
+    fallback when curl is unavailable.  Retries `tries` times with backoff.
+    Raises IOError when every attempt failed.
     """
-    size = path.stat().st_size
+    path = Path(path)
+    have_curl = shutil.which("curl") is not None
     last = None
     for attempt in range(1, max(1, tries) + 1):
         if is_cancelled():
             raise KeyboardInterrupt()
         try:
-            req = urllib.request.Request(
-                url, data=None, method="POST",
-                headers={"Content-Type": "application/octet-stream", "Content-Length": str(size),
-                         "User-Agent": "RVC-Colab-Trainer/1.0"})
-            with open(path, "rb") as f:
-                req.data = f  # http.client streams a file object with a known length
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    body = r.read().decode("utf-8", "replace")
-            try:
-                obj = json.loads(body)
-            except Exception:  # noqa: BLE001
-                obj = None
-            if isinstance(obj, dict) and obj.get("ok"):
-                return obj
-            last = RuntimeError("receiver rejected %s: %s" % (path.name, body[:200]))
+            if have_curl:
+                return _post_file_curl(url, path, timeout=timeout)
+            return _post_file_httpclient(url, path, timeout=timeout)
         except KeyboardInterrupt:
             raise
         except Exception as exc:  # noqa: BLE001
             last = exc
-        if attempt < tries:
+        if attempt < max(1, tries):
             time.sleep(CKPT_BACKOFF_BASE * attempt)
     raise IOError("POST %s failed: %r" % (url, last))
 
@@ -279,7 +354,7 @@ def _download_to(url: str, dst: Path, timeout: float = 600.0, tries: int = 4) ->
 
 
 # --------------------------------------------------------------------------- #
-# checkpoint set selection (shared by pull + upload; pure-ish, unit testable)
+# checkpoint set selection (shared by pull + upload; unit testable)
 # --------------------------------------------------------------------------- #
 def _chan_key(path: Path) -> tuple:
     """Sort key: numeric epoch/step suffix when present, else mtime/name."""
@@ -289,10 +364,9 @@ def _chan_key(path: Path) -> tuple:
     return (0, 0, 0, path.name)
 
 
-def newest_pth(directory: Path, prefix: str) -> Path | None:
-    """Newest complete-looking G_* / D_* checkpoint (by mtime, then name)."""
+def _newest(directory: Path, pattern: str) -> Path | None:
     try:
-        files = [p for p in directory.glob(prefix + "_*.pth") if p.is_file() and p.stat().st_size > 0]
+        files = [p for p in directory.glob(pattern) if p.is_file() and p.stat().st_size > 0]
     except OSError:
         return None
     if not files:
@@ -301,65 +375,8 @@ def newest_pth(directory: Path, prefix: str) -> Path | None:
     return files[-1]
 
 
-def select_ckpt_files(run_dir: Path, prev: dict | None = None,
-                      staging_secs: float = CKPT_STAGING_SECS) -> tuple[dict, dict]:
-    """Choose the latest checkpoint generation to sync.
-
-    Returns (files, meta):
-      files: {"G": Path, "D": Path, "weight": Path, "small": [Path, ...]} present entries only
-      meta : {"epoch": int, "step": int, "names": {key: [name, size]}, "signature": str}
-    A generation is only accepted when its G_ and D_ files have had the same size
-    for `staging_secs` (not being written right now) and the numeric generation
-    is newer than `prev`'s generation (when prev is given).
-    """
-    run_dir = Path(run_dir)
-    out = {"small": []}
-    meta = {"epoch": 0, "step": 0, "names": {}, "signature": ""}
-    for fn in CKPT_SMALL_FILES:
-        p = run_dir / fn
-        if p.is_file() and p.stat().st_size > 0:
-            if fn == CKPT_NOTE:
-                continue
-            out["small"].append(p)
-    g = newest_pth(run_dir, "G")
-    d = newest_pth(run_dir, "D")
-    if g is None or d is None:
-        return out, meta
-    # generation numbers often match (Applio saves both in the same epoch); allow a
-    # mismatch only when the older one is from the previous epoch (crash between saves).
-    if not _size_stable(g, staging_secs) or not _size_stable(d, staging_secs):
-        return out, meta
-    out["G"] = g
-    out["D"] = d
-    weight = None
-    for p in sorted(run_dir.glob("*.pth"), key=_chan_key):
-        if CKPT_WEIGHT_RE.match(p.name) and p.is_file() and p.stat().st_size > 0 and p not in (g, d):
-            weight = p
-    if weight is not None and not _size_stable(weight, staging_secs):
-        weight = None
-    if weight is not None:
-        out["weight"] = weight
-    # generation identity from the G_/D_ numeric suffix; fall back to mtime
-    ge = _suffix_numbers(g)
-    de = _suffix_numbers(d)
-    gen = (max(ge[0], de[0]), max(ge[1], de[1]))
-    if gen == (0, 0):
-        gen = (0, int(max(g.stat().st_mtime, d.stat().st_mtime)))
-    if prev is not None and prev.get("gen") is not None and prev["gen"] >= gen:
-        return {"small": out["small"]}, {"epoch": 0, "step": 0, "names": {}, "signature": ""}
-    names = {}
-    for key in ("G", "D", "weight"):
-        p = out.get(key)
-        if p is not None:
-            names[key] = [p.name, p.stat().st_size]
-    for p in out["small"]:
-        names["small:" + p.name] = [p.name, p.stat().st_size]
-    meta.update(epoch=gen[0], step=gen[1], gen=gen, names=names,
-                signature="|".join("%s:%s:%s" % (k, v[0], v[1]) for k, v in sorted(names.items())))
-    return out, meta
-
-
 def _suffix_numbers(p: Path) -> tuple[int, int]:
+    """(epoch, step) from a per-epoch weight name, else (0, last-number)."""
     m = CKPT_WEIGHT_RE.match(p.name)
     if m:
         return int(m.group("epoch")), int(m.group("step"))
@@ -372,16 +389,79 @@ def _suffix_numbers(p: Path) -> tuple[int, int]:
     return 0, 0
 
 
-def _size_stable(p: Path, secs: float) -> bool:
-    if secs <= 0:
-        return True
+def _gen_stem(epoch: int, step: int) -> str:
+    return "gen%05d_%04d" % (int(epoch), int(step))
+
+
+def select_ckpt_files(run_dir: Path, prev: dict | None = None,
+                      staging_secs: float = CKPT_STAGING_SECS) -> tuple[dict, dict]:
+    """Choose the latest complete checkpoint generation in the run dir.
+
+    Returns (files, meta):
+      files: {"gen": stem, "G": Path, "D": Path, "weight": Path|None, "small": [Path,...]}
+      meta : {"epoch", "step", "gen": (epoch, step), "stem", "signature"}
+    A generation is accepted only when its G_/D_ pair (and the weight file, when
+    present) kept the same size+mtime for `staging_secs` — i.e. the trainer is not
+    writing them right now — and its epoch is newer than `prev`'s.
+    """
+    run_dir = Path(run_dir)
+    empty_meta = {"epoch": 0, "step": 0, "names": {}, "signature": ""}
+    out: dict = {"small": []}
+    for fn in CKPT_SMALL_FILES:
+        if fn == CKPT_NOTE:
+            continue
+        p = run_dir / fn
+        if p.is_file() and p.stat().st_size > 0:
+            out["small"].append(p)
+    g = _newest(run_dir, "G_*.pth")
+    d = _newest(run_dir, "D_*.pth")
+    if g is None or d is None:
+        return out, empty_meta
+    weight = None
+    for p in sorted(run_dir.glob("*.pth"), key=_chan_key):
+        if CKPT_WEIGHT_RE.match(p.name) and p.is_file() and p.stat().st_size > 0 and p not in (g, d):
+            weight = p
+    # generation identity: the per-epoch weight file carries epoch/step; the G/D
+    # pair is overwritten in place (G_2333333.pth) so its own name is no guide.
+    if weight is not None:
+        gen = _suffix_numbers(weight)
+    else:
+        ge, de = _suffix_numbers(g), _suffix_numbers(d)
+        gen = (max(ge[0], de[0]), max(ge[1], de[1]))
+        if gen[0] == 0:
+            # no numbered weight yet: fall back to mtime (seconds) so a newer G/D
+            # pair still counts as a new generation
+            gen = (0, int(max(g.stat().st_mtime, d.stat().st_mtime)))
+    if gen[0] <= 0 and prev is not None and prev.get("gen"):
+        return out, empty_meta
+    if prev is not None and prev.get("gen") is not None and prev["gen"] >= gen:
+        return {"small": out["small"]}, empty_meta
+    watched = [g, d] + ([weight] if weight is not None else [])
+    before = {}
     try:
-        st1 = p.stat()
-        time.sleep(secs)
-        st2 = p.stat()
-        return st1.st_size == st2.st_size and st1.st_mtime == st2.st_mtime
+        for p in watched:
+            st = p.stat()
+            before[p] = (st.st_size, st.st_mtime_ns)
     except OSError:
-        return False
+        return out, empty_meta
+    if staging_secs > 0:
+        time.sleep(staging_secs)
+    try:
+        for p in watched:
+            st = p.stat()
+            if (st.st_size, st.st_mtime_ns) != before[p]:
+                return out, empty_meta
+    except OSError:
+        return out, empty_meta
+    out.update(G=g, D=d, weight=weight, gen=gen, stem=_gen_stem(*gen))
+    names = {"G": [g.name, g.stat().st_size], "D": [d.name, d.stat().st_size]}
+    if weight is not None:
+        names["weight"] = [weight.name, weight.stat().st_size]
+    for p in out["small"]:
+        names["small:" + p.name] = [p.name, p.stat().st_size]
+    meta = {"epoch": gen[0], "step": gen[1], "gen": gen, "stem": out["stem"], "names": names,
+            "signature": "|".join("%s:%s:%s" % (k, v[0], v[1]) for k, v in sorted(names.items()))}
+    return out, meta
 
 
 # --------------------------------------------------------------------------- #
@@ -392,128 +472,180 @@ def _receiver_base(pc_url: str) -> str:
     return re.sub(r":19000(?=/|$)", ":19002", pc_url.rstrip("/"))
 
 
-def pull_ckpt(pc_url: str, job_id: str, run_dir: Path, name: str, receiver_url: str = "") -> dict:
-    """Download the latest complete checkpoint set from the PC into run_dir.
+def _pc_ckpt_name(kind: str, stem: str, src_name: str) -> str:
+    """Generation-specific name on the PC (so a half-written new pair never
+    replaces the last complete one): gen00040_01234__G.pth / ...__D.pth / ...__w.pth."""
+    if kind in ("G", "D"):
+        return "%s__%s.pth" % (stem, kind)
+    if kind == "weight":
+        return "%s__w.pth" % stem
+    return src_name
 
-    Uses the receiver's JSON listing (GET /train_ckpt?job_id=..) when reachable,
-    otherwise falls back to the static server (epoch.txt + common names).  Only
-    files that are absent or differ in size are downloaded.  Returns
-    {"pulled": n, "epoch": e}.
+
+def _local_ckpt_epoch(run_dir: Path, name: str) -> int:
+    """Newest epoch saved in a local run dir (from <name>_<e>e_<s>s.pth weights).
+
+    0 when the run dir has no weights.  A weight file is written by Applio AFTER
+    the G/D pair of that epoch, so its presence proves that generation's G/D
+    files were completely written; a local epoch greater than the PC's means the
+    same VM kept training after the last upload and its files must NOT be
+    overwritten by the (older) PC set.
+    """
+    best = 0
+    try:
+        for p in Path(run_dir).glob("%s_*e_*s.pth" % name):
+            if CKPT_WEIGHT_RE.match(p.name):
+                ep = _suffix_numbers(p)[0]
+                if ep > best:
+                    best = ep
+    except OSError:
+        pass
+    return best
+
+
+def pull_ckpt(pc_url: str, job_id: str, run_dir: Path, name: str, receiver_url: str = "") -> dict:
+    """Download the latest COMPLETE checkpoint generation from the PC into run_dir.
+
+    The PC stores checkpoints under generation-specific names + manifest.json
+    ({"epoch","step","stem","files":[{"kind","name","size","src","dst"}]}).
+    Pulled files are restored to the canonical names the trainer expects
+    (G_2333333.pth / D_2333333.pth / <run>_<e>e_<s>s.pth / config.json ...).
+    A local run dir that already continued PAST the PC generation (same-VM
+    restart) is never rolled back: only missing small files are pulled then.
+    Returns {"pulled": n, "epoch": e}.
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     pc_url = pc_url.rstrip("/")
     receiver = (receiver_url or _receiver_base(pc_url)).rstrip("/")
     job_rel = "voice/train_jobs/%s/ckpt" % job_id
-    listing: list[dict] = []
-    note_epoch = -1
-    try:
-        obj = json.loads(http_get_bytes("%s/train_ckpt?job_id=%s" % (receiver, urllib.parse.quote(job_id)),
-                                        timeout=30.0, tries=2).decode("utf-8", "replace"))
-        if isinstance(obj, dict) and obj.get("ok"):
-            listing = [e for e in (obj.get("files") or []) if isinstance(e, dict)]
-    except Exception as exc:  # noqa: BLE001
-        log("ckpt: receiver list unavailable (%r)" % (exc,))
-    if not listing:
-        # fallback: static server listing of the known small files only
-        for fn in (CKPT_NOTE,) + CKPT_PULL_ORDER:
-            try:
-                raw = http_get_bytes("%s/%s/%s" % (pc_url, job_rel, urllib.parse.quote(fn)), timeout=30.0, tries=1)
-                if fn == CKPT_NOTE:
-                    m = CKPT_NOTE_RE.match(raw.decode("utf-8", "replace").strip())
-                    if m:
-                        note_epoch = int(m.group(1))
-                else:
-                    listing.append({"name": fn, "size": len(raw), "_static": True})
-            except Exception:  # noqa: BLE001
-                continue
-    else:
-        note = next((e for e in listing if e.get("name") == CKPT_NOTE), None)
-        if note:
-            try:
-                raw = http_get_bytes("%s/train_ckpt?job_id=%s&name=%s" %
-                                     (receiver, urllib.parse.quote(job_id), CKPT_NOTE), timeout=20.0, tries=1)
-                m = CKPT_NOTE_RE.match(raw.decode("utf-8", "replace").strip())
-                if m:
-                    note_epoch = int(m.group(1))
-            except Exception:  # noqa: BLE001
-                note_epoch = -1
-
-    by_name = {str(e.get("name") or ""): e for e in listing if e.get("name")}
-    chosen: dict[str, dict] = {}
-    for fn in CKPT_PULL_ORDER:
-        if fn in by_name:
-            chosen[fn] = by_name[fn]
-    g_names = [n for n in by_name if n.startswith("G_") and n.endswith(".pth")]
-    if g_names:
-        def g_key(n):
-            return (_suffix_numbers(Path(n))[0], by_name[n].get("mtime", 0))
-        pick_g = None
-        for n in sorted(g_names, key=g_key, reverse=True):
-            if note_epoch < 0 or _suffix_numbers(Path(n))[0] <= note_epoch:
-                pick_g = n
+    local_epoch = _local_ckpt_epoch(run_dir, name)
+    manifest = None
+    for url in ("%s/train_ckpt?job_id=%s&name=%s" % (receiver, urllib.parse.quote(job_id), CKPT_MANIFEST),
+                "%s/%s/%s" % (pc_url, job_rel, CKPT_MANIFEST)):
+        try:
+            obj = json.loads(http_get_bytes(url, timeout=30.0, tries=2).decode("utf-8", "replace"))
+            if isinstance(obj, dict) and isinstance(obj.get("files"), list):
+                manifest = obj
                 break
-        if pick_g is None:
-            pick_g = sorted(g_names, key=g_key, reverse=True)[0]
-        chosen[pick_g] = by_name[pick_g]
-        g_ep = _suffix_numbers(Path(pick_g))[0]
-        d_names = [n for n in by_name if n.startswith("D_") and n.endswith(".pth")]
-        exact = [n for n in d_names if n[2:] == pick_g[2:]]
-        if exact:
-            pick_d = exact[0]
-        elif d_names:
-            pick_d = max(d_names, key=lambda n: _suffix_numbers(Path(n))[0])
+        except Exception:  # noqa: BLE001
+            continue
+    if manifest is None:
+        # Backward compatibility with a PC checkpoint written by the previous
+        # runner (no manifest): canonical G_2333333.pth / D_2333333.pth +
+        # <run>_<e>e_<s>s.pth + config.json + epoch.txt.  Accept it ONLY when
+        # epoch.txt exists (the old runner uploaded it last = complete set) and
+        # both G and D are present and not older than the weight file (a newer
+        # G/D than the weight means the VM died between saving and uploading the
+        # next generation -> torn pair, never resume from it).
+        found: dict[str, dict] = {}
+        try:
+            obj = json.loads(http_get_bytes(
+                "%s/train_ckpt?job_id=%s" % (receiver, urllib.parse.quote(job_id)), timeout=30.0, tries=2
+            ).decode("utf-8", "replace"))
+            if isinstance(obj, dict) and obj.get("ok"):
+                for e in obj.get("files") or []:
+                    if isinstance(e, dict) and e.get("name"):
+                        found[str(e["name"])] = e
+        except Exception as exc:  # noqa: BLE001
+            log("ckpt: old-format listing unavailable: %r" % (exc,))
+        if "epoch.txt" not in found or "G_2333333.pth" not in found or "D_2333333.pth" not in found:
+            log("ckpt: no usable checkpoint on the PC (fresh job)")
+            return {"pulled": 0, "epoch": 0}
+        w_old = sorted((n for n in found if CKPT_WEIGHT_RE.match(n)), key=lambda n: _suffix_numbers(Path(n)))
+        old_weight = w_old[-1] if w_old else None
+        g_m = float(found["G_2333333.pth"].get("mtime") or 0)
+        d_m = float(found["D_2333333.pth"].get("mtime") or 0)
+        w_m = float(found[old_weight].get("mtime") or 0) if old_weight else 0.0
+        # old upload order: G, D, weight, small, note. A G newer than the weight
+        # (beyond clock slack) is the next generation's G -> torn pair.
+        if old_weight and g_m > w_m + 5.0:
+            log("ckpt: old-format pair is torn (G newer than weight %s) — not resuming" % old_weight)
+            return {"pulled": 0, "epoch": 0}
+        old_files = [("G", "G_2333333.pth", "G_2333333.pth"), ("D", "D_2333333.pth", "D_2333333.pth")]
+        if old_weight:
+            old_files.append(("weight", old_weight, old_weight))
+        for fn in CKPT_PULL_ORDER:
+            if fn in found:
+                old_files.append(("small", fn, fn))
+        pulled = 0
+        epoch = _suffix_numbers(Path(old_weight))[0] if old_weight else 0
+        if local_epoch > epoch:
+            log("ckpt: local run dir is ahead of the PC (epoch %d > %d) — keeping local checkpoints"
+                % (local_epoch, epoch))
+            old_files = [x for x in old_files if x[0] == "small"]
+        for _kind, pname, dst_name in old_files:
+            dst = run_dir / dst_name
+            size = int(found[pname].get("size") or 0)
+            if size > 0 and dst.is_file() and dst.stat().st_size == size:
+                continue
+            url = "%s/%s/%s" % (pc_url, job_rel, urllib.parse.quote(pname))
+            try:
+                n = _download_to(url, dst, timeout=600.0, tries=3)
+                pulled += 1
+                log("ckpt: pulled (old format) %s (%d bytes)" % (pname, n))
+            except Exception as exc:  # noqa: BLE001
+                log("ckpt: pull (old format) %s failed: %r" % (pname, exc))
+        if pulled:
+            log("ckpt: restored %d old-format file(s), epoch %d -> %s" % (pulled, epoch, run_dir))
         else:
-            pick_d = None
-        if pick_d:
-            chosen[pick_d] = by_name[pick_d]
-        w_names = [n for n in by_name if CKPT_WEIGHT_RE.match(n) and not n.startswith(("G_", "D_"))]
-        if w_names:
-            pick_w = None
-            for n in sorted(w_names, key=lambda n: _suffix_numbers(Path(n)), reverse=True):
-                if g_ep <= 0 or _suffix_numbers(Path(n))[0] <= g_ep:
-                    pick_w = n
-                    break
-            if pick_w is None:
-                pick_w = max(w_names, key=lambda n: _suffix_numbers(Path(n)))
-            chosen[pick_w] = by_name[pick_w]
-
+            log("ckpt: old-format checkpoint already present in %s (epoch %d)" % (run_dir, epoch))
+        return {"pulled": pulled, "epoch": max(epoch, local_epoch)}
     pulled = 0
-    epoch = 0
-    for fn in sorted(chosen):
-        entry = chosen[fn]
-        if "/" in fn or "\\" in fn or fn.startswith("."):
+    epoch = int(manifest.get("epoch") or 0)
+    if local_epoch > epoch:
+        # Same-VM restart: the local run dir already trained past the last PC
+        # upload.  Keep its G/D/weights; only fill in missing small files
+        # (config.json etc.) that Applio needs.
+        log("ckpt: local run dir is ahead of the PC (epoch %d > %d) — keeping local checkpoints, not pulling the old pair"
+            % (local_epoch, epoch))
+    for ent in manifest.get("files") or []:
+        if not isinstance(ent, dict):
             continue
-        dst = run_dir / fn
-        want = int(entry.get("size") or 0)
-        if want > 0 and dst.is_file() and dst.stat().st_size == want:
-            if fn.startswith("G_"):
-                epoch = max(epoch, _suffix_numbers(dst)[0])
+        kind = str(ent.get("kind") or "")
+        pname = str(ent.get("name") or "")
+        src = str(ent.get("src") or "")
+        dst_name = str(ent.get("dst") or "")
+        size = int(ent.get("size") or 0)
+        if not pname or "/" in pname or "\\" in pname or pname.startswith("."):
             continue
-        url = "%s/%s/%s" % (pc_url, job_rel, urllib.parse.quote(fn))
+        if not dst_name or "/" in dst_name or "\\" in dst_name or dst_name.startswith("."):
+            continue
+        if local_epoch > epoch and kind != "small":
+            continue
+        dst = run_dir / dst_name
+        if size > 0 and dst.is_file() and dst.stat().st_size == size:
+            continue
+        if kind == "weight" and not src:
+            src = dst_name
+        url = "%s/%s/%s" % (pc_url, job_rel, urllib.parse.quote(pname))
+        if not src:
+            # a raw small file stored under its own name (config.json, ...)
+            src = dst_name
         try:
             n = _download_to(url, dst, timeout=600.0, tries=3)
             pulled += 1
-            if fn.startswith("G_"):
-                epoch = max(epoch, _suffix_numbers(dst)[0])
-            log("ckpt: pulled %s (%d bytes)" % (fn, n))
+            log("ckpt: pulled %s -> %s (%d bytes)" % (pname, dst_name, n))
         except Exception as exc:  # noqa: BLE001
-            log("ckpt: pull %s failed: %r" % (fn, exc))
+            log("ckpt: pull %s failed: %r" % (pname, exc))
     if pulled:
-        log("ckpt: restored %d file(s), latest epoch %d" % (pulled, epoch))
-    return {"pulled": pulled, "epoch": epoch}
+        log("ckpt: restored %d file(s), epoch %d -> %s" % (pulled, epoch, run_dir))
+    else:
+        log("ckpt: nothing to pull (PC generation epoch %d already present)" % epoch)
+    return {"pulled": pulled, "epoch": max(epoch, local_epoch)}
 
 
 class CkptUploader(threading.Thread):
     """Background thread: after each epoch save upload the newest checkpoint set.
 
-    Only complete generations are uploaded (G_/D_ must be size-stable for 2 s);
-    the epoch.txt note is uploaded AFTER the big files, so a resume only accepts
-    a fully stored generation.  Throttled by `interval` seconds (0 = no uploads).
+    Upload order per generation: G, D, weight, small files, manifest.json, and
+    LAST the epoch.txt note.  The manifest is only written after the big files
+    are stored, so a resume never sees a half-stored generation; the note is
+    informational.  Throttled by `interval` seconds (0 = no uploads).
     """
 
     def __init__(self, run_dir: Path, job_id: str, name: str, upload_base: str,
-                 interval: float = 90.0, first_delay: float = 15.0):
+                 interval: float = 90.0, first_delay: float = CKPT_FIRST_DELAY):
         super().__init__(daemon=True)
         self.run_dir = Path(run_dir)
         self.job_id = job_id
@@ -526,6 +658,7 @@ class CkptUploader(threading.Thread):
         self.prev: dict | None = None      # last fully uploaded generation
         self._sent: dict = {}              # signature -> set(names already stored on the PC)
         self._last_upload = 0.0
+        self._uploading = False
         self.uploaded = 0
         self.epoch = 0
         self.last_error = ""
@@ -541,32 +674,84 @@ class CkptUploader(threading.Thread):
     def run(self) -> None:
         if self.interval <= 0:
             return
-        if self.stop_evt.wait(self.first_delay):
-            return
+        due = time.time() + self.first_delay
+        retry = max(2.0, min(10.0, self.interval))
         while not self.stop_evt.is_set():
+            now = time.time()
+            if now < due:
+                if self.wake_evt.wait(min(due - now, 5.0)):
+                    self.wake_evt.clear()
+                    # a new epoch was announced: upload once a save is complete.
+                    # Before the first upload try soon; after one, respect the
+                    # throttle interval (so a big .pth upload never starves the
+                    # trainer's next epoch).
+                    if not self._last_upload or now >= self._last_upload + self.interval:
+                        due = now
+                continue
+            self.wake_evt.clear()
+            self._uploading = True
             try:
-                self.upload_once()
+                ok = self.upload_once()
             except KeyboardInterrupt:
                 return
             except Exception as exc:  # noqa: BLE001
+                ok = False
                 self.last_error = "%r" % (exc,)
                 log("ckpt: upload loop error: %r" % (exc,))
-            due = self._last_upload + self.interval if self._last_upload else 0.0
-            while not self.stop_evt.is_set():
-                now = time.time()
-                wait = max(0.0, due - now)
-                if wait <= 0:
-                    break
-                if self.wake_evt.wait(min(wait, 5.0)):
-                    self.wake_evt.clear()
-                    # a fresh save arrived: upload now instead of waiting out the throttle,
-                    # unless nothing new is ready (the next upload_once is cheap then)
-                    break
-                if self.stop_evt.is_set():
-                    return
-            self.wake_evt.clear()
+            finally:
+                self._uploading = False
+            now = time.time()
+            # uploaded: wait the full interval; nothing ready yet: retry soon
+            # (the trainer may still be writing the files of this epoch)
+            due = now + (self.interval if ok else retry)
 
-    def upload_once(self) -> bool:
+    def flush(self, timeout: float = 45.0) -> bool:
+        """Final synchronous upload attempt (trainer finished; keep the last epoch).
+
+        Safe to call after stop()/join(): runs upload_once directly with a hard
+        deadline of `timeout` seconds so a dead/slow PC receiver delays the
+        voice.zip export by at most that much.  If the periodic thread is still
+        mid-upload (a 817 MB D_*.pth takes minutes) this does nothing: the loop
+        finishes that generation in the background, and the PC keeps the
+        previous manifest (a valid complete generation) until then.
+        """
+        if self.interval <= 0 or self._uploading:
+            return False
+        t0 = time.time()
+        files, _meta = select_ckpt_files(self.run_dir, prev=self.prev, staging_secs=0.0)
+        if not files.get("G") or not files.get("D"):
+            return False
+        big = [files.get("G"), files.get("D")]
+        if files.get("weight") is not None:
+            big.append(files["weight"])
+        # Large real checkpoints (G_ 430 MB, D_ 817 MB) take minutes over the
+        # tunnel: flushing them synchronously would hold the finished voice
+        # hostage, so the periodic background uploader keeps handling those.
+        # Small generations (e.g. the fake trainer in tests, or the last tiny
+        # epoch) are flushed here so the PC gets the final epoch before exit.
+        if any(p is not None and p.stat().st_size > 8 * 1024 * 1024 for p in big):
+            return False
+        try:
+            return self.upload_once(http_timeout=min(30.0, max(5.0, timeout - (time.time() - t0))), tries=1)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = "%r" % (exc,)
+            log("ckpt: final upload error: %r" % (exc,))
+            return False
+
+    def _post(self, name: str, path: Path, http_timeout: float = 0.0, tries: int = 0) -> dict:
+        url = "%s/train_ckpt?job_id=%s&name=%s" % (
+            self.upload_base, urllib.parse.quote(self.job_id), urllib.parse.quote(name))
+        to = float(http_timeout or ckpt_timeout_for(path))
+        return http_post_file(url, path, timeout=to, tries=int(tries or 3))
+
+    def upload_once(self, http_timeout: float = 0.0, tries: int = 0) -> bool:
+        """Upload the newest complete checkpoint generation (if any).
+
+        http_timeout/tries, when given, cap the per-request timeout and retries
+        (used by flush() so a dead PC receiver delays the voice.zip export by at
+        most its deadline).  Normally the timeout scales with file size
+        (ckpt_timeout_for) because an 817 MB D_*.pth takes several minutes.
+        """
         files, meta = select_ckpt_files(self.run_dir, prev=self.prev)
         if not files.get("G") or not files.get("D"):
             return False
@@ -574,45 +759,60 @@ class CkptUploader(threading.Thread):
         if sig and self.prev and sig == self.prev.get("signature"):
             return False
         t0 = time.time()
-        order = [("G", files["G"]), ("D", files["D"])]
-        if files.get("weight") is not None:
-            order.append(("weight", files["weight"]))
+        to = float(http_timeout or 0.0)
+        tr = int(tries or 0)
+        stem = files["stem"]
         sent_names = self._sent.setdefault(sig, set())
         sent: list[tuple[str, int]] = []
-        for _kind, p in order:
-            if p.name in sent_names:
-                continue
-            url = "%s/train_ckpt?job_id=%s&name=%s" % (
-                self.upload_base, urllib.parse.quote(self.job_id), urllib.parse.quote(p.name))
-            obj = http_post_file(url, p)
-            sent_names.add(p.name)
-            sent.append((p.name, int(obj.get("size") or p.stat().st_size)))
+        manifest_files: list[dict] = []
+
+        def _put(kind: str, p: Path, dst_name: str) -> None:
+            pc_name = _pc_ckpt_name(kind, stem, p.name)
+            if pc_name not in sent_names:
+                obj = self._post(pc_name, p, to, tr)
+                sent_names.add(pc_name)
+                sent.append((pc_name, int(obj.get("size") or p.stat().st_size)))
+            manifest_files.append({"kind": kind, "name": pc_name, "size": p.stat().st_size,
+                                   "src": p.name, "dst": dst_name})
+
+        _put("G", files["G"], "G_2333333.pth")
+        _put("D", files["D"], "D_2333333.pth")
+        if files.get("weight") is not None:
+            _put("weight", files["weight"], files["weight"].name)
         for p in files.get("small", []):
             if p.name in sent_names:
+                manifest_files.append({"kind": "small", "name": p.name, "size": p.stat().st_size,
+                                       "src": p.name, "dst": p.name})
                 continue
-            url = "%s/train_ckpt?job_id=%s&name=%s" % (
-                self.upload_base, urllib.parse.quote(self.job_id), urllib.parse.quote(p.name))
             try:
-                http_post_file(url, p, timeout=120.0, tries=2)
+                self._post(p.name, p, min(to or 60.0, 60.0), min(tr or 2, 2))
                 sent_names.add(p.name)
+                manifest_files.append({"kind": "small", "name": p.name, "size": p.stat().st_size,
+                                       "src": p.name, "dst": p.name})
             except Exception as exc:  # noqa: BLE001
                 log("ckpt: small file %s not uploaded: %r" % (p.name, exc))
-        # the epoch note goes LAST: a resume accepts a generation only after its
-        # G/D/weight files are all stored on the PC
+        # manifest: published only after every big file of the generation is on
+        # the PC, so a resume can trust it (the G/D pair is stored under
+        # generation-specific names and never overwritten in place)
+        manifest = {"job_id": self.job_id, "epoch": int(meta.get("epoch") or 0),
+                    "step": int(meta.get("step") or 0), "stem": stem,
+                    "files": manifest_files, "updated": time.time()}
+        mpath = self.run_dir / CKPT_MANIFEST
+        try:
+            mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._post(CKPT_MANIFEST, mpath, min(to or 60.0, 60.0), min(tr or 2, 2))
+        except Exception as exc:  # noqa: BLE001
+            log("ckpt: manifest not uploaded: %r" % (exc,))
+            return False
+        # the epoch note goes LAST (informational: "epoch=N/M job=..")
         note = "epoch=%d/%d job=%s updated=%.0f\n" % (
             int(meta.get("epoch") or 0), int(STATE.get("epochs") or 0), self.job_id, time.time())
-        tmp = self.run_dir / CKPT_NOTE
+        npath = self.run_dir / CKPT_NOTE
         try:
-            tmp.write_text(note, encoding="utf-8")
-        except OSError:
-            pass
-        try:
-            url = "%s/train_ckpt?job_id=%s&name=%s" % (
-                self.upload_base, urllib.parse.quote(self.job_id), urllib.parse.quote(CKPT_NOTE))
-            http_post_file(url, tmp, timeout=60.0, tries=2)
+            npath.write_text(note, encoding="utf-8")
+            self._post(CKPT_NOTE, npath, min(to or 60.0, 60.0), min(tr or 2, 2))
         except Exception as exc:  # noqa: BLE001
             log("ckpt: note not uploaded: %r" % (exc,))
-            return False
         self.prev = meta
         self.uploaded += 1
         self.epoch = int(meta.get("epoch") or 0)
@@ -620,7 +820,7 @@ class CkptUploader(threading.Thread):
         set_state(ckpt_uploaded=self.uploaded, ckpt_epoch=self.epoch)
         mb = sum(sz for _n, sz in sent) / 1e6
         log("ckpt: uploaded epoch %d (%s, %.0f MB in %.0fs)" %
-            (self.epoch, ", ".join(n for n, _s in sent) or "note only", mb, time.time() - t0))
+            (self.epoch, ", ".join(n for n, _s in sent) or "manifest only", mb, time.time() - t0))
         return True
 
 
@@ -795,6 +995,10 @@ def run_trainer(args, run_dir: Path, out_dir: Path, batch: int, gpu_cache: bool,
                             set_state(epoch=last_epoch)
                             log("epoch %d/%d" % (last_epoch, args.epochs))
                             if uploader is not None:
+                                # A save lands on disk just before/at the epoch
+                                # line; poke the uploader so the checkpoint is
+                                # pushed as soon as the same file size is seen
+                                # twice (staging_secs), throttled by interval.
                                 uploader.poke()
                         if "done" in ev:
                             set_state(state="exporting", step=5, label="Экспорт голоса")
@@ -988,6 +1192,12 @@ def main(argv=None) -> int:
                 raise
             except Exception as exc:  # noqa: BLE001
                 log("ckpt: pull failed (starting from scratch): %r" % (exc,))
+        # On a REAL resume (checkpoint pulled) the run dir already has G_/D_ from
+        # the PC; the trainer continues from the next epoch.  When a previous
+        # runner in the SAME dir (VM did not die) left a run behind, standard_train
+        # also continues; only a truly new job passes --fresh.  A fresh training
+        # of the same voice name must come from a NEW job id (new empty job dir),
+        # so old checkpoints can never leak into a new voice.
         if is_cancelled():
             raise KeyboardInterrupt()
 
@@ -1035,9 +1245,20 @@ def main(argv=None) -> int:
             raise RuntimeError("training failed (rc=%d, oom=%s); last log: %s" %
                                (rc, oom, " | ".join(tail[-6:]) if tail else "no train.log"))
 
-        # trainer is done: stop checkpoint uploads before exporting the voice
+        # trainer is done.  Ask the periodic uploader to stop; if it is idle the
+        # thread exits now and a final synchronous attempt stores the last
+        # completed epoch.  If it is mid-upload (a 817 MB D_*.pth takes minutes)
+        # the in-flight request cannot be cancelled: it continues in the
+        # background while the voice is exported, and we wait for it (bounded)
+        # before exiting.  The manifest is published last, so until then the PC
+        # keeps the previous complete generation.
         uploader.stop()
-        uploader.join(timeout=5)
+        uploader.join(timeout=8)
+        if not uploader.is_alive():
+            if uploader.flush():
+                log("ckpt: final checkpoint set uploaded (epoch %d)" % uploader.epoch)
+        else:
+            log("ckpt: final checkpoint upload in progress; voice export continues")
 
         # (e) export post-processing + zip + upload
         set_state(state="exporting", step=5, label="Экспорт голоса", epoch=args.epochs)
@@ -1053,6 +1274,14 @@ def main(argv=None) -> int:
             set_state(state="done_upload_failed", step=5, label="Голос обучен, но не отправлен на ПК",
                       error="upload failed: %s" % resp[:300])
             log("DONE_UPLOAD_FAILED: %s" % resp[:300])
+        # let an in-flight final checkpoint upload finish (bounded) so the last
+        # epoch's manifest reaches the PC before this process exits; a slow or
+        # dead PC must not hold the finished voice hostage (the previous manifest
+        # stays valid meanwhile)
+        if uploader is not None and uploader.is_alive():
+            uploader.join(timeout=120)
+            if uploader.is_alive():
+                log("ckpt: final upload still running at exit — the previous manifest stays valid")
         return 0
     except KeyboardInterrupt:
         CANCEL.set()
@@ -1075,7 +1304,7 @@ def main(argv=None) -> int:
         if uploader is not None:
             uploader.stop()
             try:
-                uploader.join(timeout=5)
+                uploader.join(timeout=15)
             except Exception:  # noqa: BLE001
                 pass
         stop_hb.set()

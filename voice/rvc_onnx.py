@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Offline / streaming RVC v2 48 kHz ONNX inference pipeline.
 
-Models (Mimicore / RVC v2 "titan_medium", 48 kHz, 768-dim ContentVec features):
+Models (standard RVC v2 "titan_medium", 48 kHz, 768-dim ContentVec features):
 
   contentvec.onnx : audio[1, n] f32 @16k                  -> feats[1, Tcv, 768]
   rmvpe.onnx      : mel[1, 128, t] f32 (16k, hop 160)     -> salience[1, t, 360]

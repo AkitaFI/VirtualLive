@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Build the Windows installer for VirtualLive (Inno Setup 6).
 
@@ -167,6 +167,11 @@ foreach ($f in "app.py", "README_RU.md", "README.md", "LICENSE", "THIRD_PARTY.md
 
 # vl/ - shippable Python package (no caches)
 Copy-Tree -Src (Join-Path $Repo "vl") -Dst (Join-Path $Dist "vl") -ExcludeDirs @("__pycache__") -ExcludeFiles @("*.pyc", "*.pyo", "*.log")
+
+# mcp/ - stdio MCP server (AI speaks through VirtualLive voices) + docs
+if (Test-Path (Join-Path $Repo "mcp")) {
+    Copy-Tree -Src (Join-Path $Repo "mcp") -Dst (Join-Path $Dist "mcp") -ExcludeDirs @("__pycache__", "out") -ExcludeFiles @("*.pyc", "*.pyo", "*.log", "*.wav", "*.mp3")
+}
 
 # assets/ + docs/ (docs: everything except DEV_SPEC.md? keep DEV_SPEC too - it is public architecture doc)
 Copy-Tree -Src (Join-Path $Repo "assets") -Dst (Join-Path $Dist "assets") -ExcludeFiles @("*.psd", "*.xcf")

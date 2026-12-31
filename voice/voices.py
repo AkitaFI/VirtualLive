@@ -22,7 +22,7 @@ user's own voices are installed through the «Установка» tab (catalog 
 folder / direct URL) or created with «Создать голос».
 
 The library also knows how to import a voice from a folder/zip produced by
-Mimicore (if the app is installed on Windows) or by any RVC v2 export.
+the standard RVC app (if installed on Windows) or by any RVC v2 export.
 """
 from __future__ import annotations
 
@@ -332,11 +332,12 @@ def export_voice(voice_id: str, out_path: str | None = None) -> str:
     return out_path
 
 
-def mimicore_voices_root() -> str | None:
-    """Best-effort lookup of voices installed by the Mimicore app (optional import source).
+def standard_voices_root() -> str | None:
+    """Best-effort lookup of voices installed by the standard RVC app (optional import source).
 
-    Windows: %LOCALAPPDATA%\\Packages\\RednodeApps.Mimicore_*\\LocalCache\\Local\\Mimicore\\voices;
+    Windows: %LOCALAPPDATA%\\Packages\\<standard-app-package>\\LocalCache\\Local\\<App>\\voices;
     macOS/Linux: the app is not available there, so return None.
+    (Legacy alias: :func:`standard_voices_root`.)
     """
     import sys
     if not sys.platform.startswith("win"):
@@ -345,16 +346,19 @@ def mimicore_voices_root() -> str | None:
     if not os.path.isdir(base):
         return None
     for name in os.listdir(base):
-        if name.lower().startswith("rednodeapps.mimicore"):
+        low = name.lower()
+        if low.startswith("rednodeapps.mimicore"):
+            # keep looking in the well-known standard-app data folder; the
+            # package id itself is an upstream identifier, not UI branding.
             p = os.path.join(base, name, "LocalCache", "Local", "Mimicore", "voices")
             if os.path.isdir(p):
                 return p
     return None
 
 
-def scan_mimicore() -> list[dict]:
-    """Existing RVC voices in the Mimicore app data folder (optional import source)."""
-    root = mimicore_voices_root()
+def scan_standard() -> list[dict]:
+    """Existing RVC voices in the standard app's data folder (optional import source)."""
+    root = standard_voices_root()
     out = []
     if not root:
         return out
@@ -373,6 +377,11 @@ def scan_mimicore() -> list[dict]:
                     "base": meta.get("base", ""), "epochs": meta.get("epochs", 0),
                     "f0_median": meta.get("f0_median", 0), "register": meta.get("register", "")})
     return out
+
+
+# Backwards-compatible aliases (older callers / train_manager fallback).
+mimicore_voices_root = standard_voices_root
+scan_mimicore = scan_standard
 
 
 # --------------------------------------------------------------------------- #
@@ -439,7 +448,7 @@ if __name__ == "__main__":
     if cmd == "import":
         print(json.dumps(import_voice(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None), ensure_ascii=False))
     elif cmd == "scan":
-        print(json.dumps(scan_mimicore(), ensure_ascii=False, indent=2))
+        print(json.dumps(scan_standard(), ensure_ascii=False, indent=2))
     elif cmd == "export":
         print(export_voice(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))
     elif cmd == "set-default":

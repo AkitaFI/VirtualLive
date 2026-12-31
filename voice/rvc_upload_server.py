@@ -108,6 +108,109 @@ def ckpt_dir(job_id: str) -> str:
     return os.path.join(STATE["jobs_dir"], safe_job_id(job_id), "ckpt")
 
 
+def _dir_writable(d: str) -> bool:
+    """True when this process can create files in d (probes with a temp file)."""
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".write_probe.%d" % os.getpid())
+        with open(probe, "wb") as f:
+            f.write(b"x")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def ckpt_dir_for_write(job_id: str) -> tuple[str, str]:
+    """(absolute dir, rel dir) to store checkpoints for a job.
+
+    The normal location is <jobs>/<job>/ckpt.  If that directory exists but is
+    not writable by this process (e.g. it was created by a different Windows
+    integrity level / ACL), a fresh sibling <job>/ckpt_new is used instead;
+    the runner discovers the actual directory through GET /train_ckpt (the
+    `rel` field is the static-server path).  An existing ckpt dir that IS
+    writable is always preferred, so normal operation is unchanged.
+    """
+    job = safe_job_id(job_id)
+    base = os.path.join(STATE["jobs_dir"], job)
+    cached = STATE.setdefault("ckpt_dirs", {}).get(job)
+    if cached:
+        d, rel = cached
+        if os.path.isdir(d):
+            return d, rel
+    normal = os.path.join(base, "ckpt")
+    if _dir_writable(normal):
+        rel = "voice/train_jobs/%s/ckpt" % job
+        STATE["ckpt_dirs"][job] = (normal, rel)
+        return normal, rel
+    alt = os.path.join(base, "ckpt_new")
+    if _dir_writable(alt):
+        rel = "voice/train_jobs/%s/ckpt_new" % job
+        STATE["ckpt_dirs"][job] = (alt, rel)
+        return alt, rel
+    # last resort: report the normal path so the error names it
+    return normal, "voice/train_jobs/%s/ckpt" % job
+
+
+def ckpt_dir_for_read(job_id: str) -> tuple[str, str]:
+    """(absolute dir, rel dir) where a job's checkpoints currently live."""
+    job = safe_job_id(job_id)
+    cached = STATE.setdefault("ckpt_dirs", {}).get(job)
+    if cached and os.path.isdir(cached[0]):
+        return cached
+    for name in ("ckpt", "ckpt_new"):
+        d = os.path.join(STATE["jobs_dir"], job, name)
+        if os.path.isdir(d) and os.listdir(d):
+            rel = "voice/train_jobs/%s/%s" % (job, name)
+            STATE["ckpt_dirs"][job] = (d, rel)
+            return d, rel
+    return ckpt_dir(job), "voice/train_jobs/%s/ckpt" % job
+
+
+def prune_ckpt_dir(job_id: str) -> list[str]:
+    """Keep only the generation named by manifest.json after each manifest upload.
+
+    The runner uploads each generation under generation-specific names
+    (gen<epoch>_<step>__G.pth / __D.pth / __w.pth), big files first and
+    manifest.json LAST, so the manifest never points at a half-stored
+    generation.  Once a new manifest is stored the previous generation is
+    obsolete (a resume takes the manifest's generation), so old generations and
+    legacy canonical files (G_2333333.pth / D_2333333.pth / old weights) are
+    removed to bound disk use (~1.3 GB per job instead of ~26 GB).
+    """
+    d = ckpt_dir(job_id)
+    try:
+        man = json.load(open(os.path.join(d, "manifest.json"), encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return []
+    files = man.get("files") if isinstance(man, dict) else None
+    if not isinstance(files, list):
+        return []
+    names = {str(e.get("name")) for e in files if isinstance(e, dict) and e.get("name")}
+    kinds = {str(e.get("kind")) for e in files if isinstance(e, dict)}
+    if not {"G", "D"} <= kinds:
+        return []  # incomplete manifest: never prune against it
+    keep = {"manifest.json", "epoch.txt", "config.json", "model_info.json",
+            "training_data.json", "standard_owner.json"} | names
+    removed = []
+    try:
+        for n in os.listdir(d):
+            if n in keep or n.endswith(".part") or n.startswith("."):
+                continue
+            p = os.path.join(d, n)
+            if os.path.isfile(p):
+                try:
+                    os.remove(p)
+                    removed.append(n)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    if removed:
+        print("[ckpt] pruned old files in %s: %s" % (d, ", ".join(removed)), flush=True)
+    return removed
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "RVCUpload/1.1"
@@ -305,6 +408,11 @@ class Handler(BaseHTTPRequestHandler):
                 STATE["ckpt_uploads"] += 1
                 STATE["ckpt_bytes"] += got
             print("[ckpt] %s <- %d bytes in %.1fs" % (dst, got, time.time() - t0), flush=True)
+            if name == "manifest.json":
+                try:
+                    prune_ckpt_dir(job_id)
+                except Exception as exc:  # noqa: BLE001
+                    print("[ckpt] prune failed: %r" % (exc,), flush=True)
             self._json({"ok": True, "path": dst, "size": got, "name": name, "job_id": job_id})
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

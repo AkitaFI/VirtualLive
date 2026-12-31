@@ -65,3 +65,11 @@ desktop.ini
 .idea/
 .vscode/
 *.swp
+# --- Local test / smoke artifacts ---
+vl_smoke_*/
+vl_shell_smoke_*/
+vl_train_resume_*/
+vl_ck*/
+tmpl*/
+runner.log
+_testdata/

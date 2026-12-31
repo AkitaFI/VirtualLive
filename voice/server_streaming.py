@@ -762,7 +762,7 @@ def main(argv=None) -> int:
                     help="starting voice id (voices-dir mode); 'default' = registry default")
     ap.add_argument("--models-dir", default=os.environ.get("RVC_MODELS_DIR", os.path.join(_HERE, "models")))
     ap.add_argument("--pitch", type=float, default=12.0,
-                    help="semitones; +12 is the Mimicore calibration for this voice (user ~110-120 Hz -> target 248.8 Hz)")
+                    help="semitones; +12 is the standard calibration for this voice (user ~110-120 Hz -> target 248.8 Hz)")
     ap.add_argument("--index-rate", type=float, default=1.0)
     ap.add_argument("--protect", type=float, default=0.33)
     ap.add_argument("--index-rows", type=int, default=None, help="cap rows for the feature index (default: all)")

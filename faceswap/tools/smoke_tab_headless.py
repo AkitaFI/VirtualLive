@@ -76,17 +76,21 @@ def main() -> int:
         assert isinstance(tab, ctk.CTkFrame), "FaceSwapTab must subclass ctk.CTkFrame"
         # No window-level calls may have been made by __init__.
         assert root.title() == title_before, "FaceSwapTab changed the root title: %r" % root.title()
-        assert tab._tabs == ["Фото", "Видео", "Веб-камера"]
+        # The UI is bilingual: English by default, Russian after the language
+        # switch.  Accept either set of tab labels (localised at build time).
+        assert tab._tabs in (["Фото", "Видео", "Веб-камера"],
+                             ["Photo", "Video", "Webcam"]), tab._tabs
         assert hasattr(tab, "shutdown") and callable(tab.shutdown)
-        assert tab.where_seg.get() in ("Colab T4", "Локально")
+        assert tab.where_seg.get() in ("Colab T4", "Локально", "Local"), tab.where_seg.get()
         print("mode:", tab.mode_seg.get(), "| where:", tab.where_seg.get())
         print("look:", tab._look().mask_mode, "| webcam outputs:", tab.webcam_output_seg.cget("values"))
 
         pump(tab, 0.8)
 
         # Switch to local mode; a late Colab probe must not overwrite the badge.
-        tab.where_seg.set("Локально")
-        tab._on_where_changed("Локально")
+        local_label = "Локально" if "Локально" in (tab.where_seg.cget("values") or []) else "Local"
+        tab.where_seg.set(local_label)
+        tab._on_where_changed(local_label)
         pump(tab, 0.2)
         badge_local = tab.provider_badge.cget("text")
         tab._on_colab_status({"backend": "shared", "available": False, "reason": "late"})

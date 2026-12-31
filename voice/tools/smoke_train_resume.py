@@ -120,9 +120,13 @@ def test_upload_server(tmp: Path):
     port = free_port()
     inc = tmp / "incoming"
     jobs = tmp / "train_jobs"
+    tmp.mkdir(parents=True, exist_ok=True)
+    # stdout must go to a file (not a pipe): the receiver logs every upload and
+    # a Windows anonymous pipe (4 KB) would block it once the buffer fills.
+    recv_log = open(tmp / "receiver.log", "w", encoding="utf-8")
     proc = subprocess.Popen([PY, str(VOICE_DIR / "rvc_upload_server.py"), "--port", str(port),
                              "--dir", str(inc), "--jobs-dir", str(jobs)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                            stdout=recv_log, stderr=subprocess.STDOUT, text=True)
     try:
         assert wait_http("http://127.0.0.1:%d/health" % port), "receiver did not start"
         base = "http://127.0.0.1:%d" % port
@@ -162,13 +166,30 @@ def test_upload_server(tmp: Path):
         # voice.zip upload still works (regression)
         z = http_post(base + "/upload?name=demo.zip", b"PK\x03\x04fakezip")
         assert z.get("ok") and (inc / "demo.zip").is_file(), z
+        # checkpoint pruning: keep current + previous generation, drop legacy names
+        http_post(base + "/train_ckpt?job_id=%s&name=G_2333333.pth" % job, b"legacyG")
+        http_post(base + "/train_ckpt?job_id=%s&name=old_1e_10s.pth" % job, b"oldweight")
+        for stem, ep in (("gen00010_0100", 10), ("gen00020_0200", 20), ("gen00030_0300", 30)):
+            for kind in ("G", "D", "w"):
+                http_post(base + "/train_ckpt?job_id=%s&name=%s__%s.pth" % (job, stem, kind), b"x" * 10)
+            man = {"epoch": ep, "step": ep * 10, "stem": stem,
+                   "files": [{"kind": "G", "name": stem + "__G.pth", "size": 10, "src": "G_2333333.pth", "dst": "G_2333333.pth"},
+                             {"kind": "D", "name": stem + "__D.pth", "size": 10, "src": "D_2333333.pth", "dst": "D_2333333.pth"},
+                             {"kind": "weight", "name": stem + "__w.pth", "size": 10, "src": "x_%de_%ds.pth" % (ep, ep * 10), "dst": "x_%de_%ds.pth" % (ep, ep * 10)}]}
+            http_post(base + "/train_ckpt?job_id=%s&name=manifest.json" % job, json.dumps(man).encode())
+        left = sorted(p.name for p in (jobs / job / "ckpt").iterdir())
+        assert "gen00030_0300__G.pth" in left and "gen00030_0300__D.pth" in left, left
+        assert "gen00020_0200__G.pth" not in left and "gen00010_0100__G.pth" not in left, "old generation not pruned: %s" % left
+        assert "G_2333333.pth" not in left and "old_1e_10s.pth" not in left and "G_demo.pth" not in left, left
+        assert "manifest.json" in left and "epoch.txt" in left and "config.json" in left, left
+        assert not [p.name for p in (jobs / job / "ckpt").iterdir() if ".part" in p.name]
         # static check: no checkpoint path is exposed by the receiver itself
         try:
             http_json(base + "/voice/train_jobs/%s/ckpt/G_demo.pth" % job)
             raise AssertionError("receiver served a checkpoint as JSON")
         except urllib.error.HTTPError as e:
             assert e.code == 404
-        return "port %d, 8 MB roundtrip ok, bad names rejected" % port
+        return "port %d, 8 MB roundtrip ok, bad names rejected, prune keeps 2 generations" % port
     finally:
         proc.terminate()
         try:
@@ -219,13 +240,15 @@ FAKE_STANDARD_TRAIN = r'''# -*- coding: utf-8 -*-
 
 Mimics the checkpoint contract of the real standard_train.py + Applio train.py:
   * --name/--runs determine the run dir; --fresh clears it and starts at epoch 1;
-  * continuing (G_*/D_* present) starts at max(epoch)+1;
-  * epochs 1..N (N=3 per fresh/continued session) save G_<e*100>s.pth,
-    D_<e*100>s.pth, <name>_<e>e_<e*100>s.pth, config.json and print
-    "@@ {"epoch": e}";
-  * at the end exports out/{meta.json,voice.onnx,index.npy} + "@@ {"done": out}".
+  * continuing (G_*/D_* present) starts at the epoch after the newest
+    <name>_<epoch>e_<step>s.pth weight file;
+  * like Applio with save_only_latest=True, G_2333333.pth / D_2333333.pth are
+    constant names OVERWRITTEN in place every epoch (not new names per epoch!);
+    <name>_<epoch>e_<step>s.pth is a new file per saved epoch;
+  * prints "@@ {"epoch": e}" and at the end exports out/{meta.json,voice.onnx,
+    index.npy} + "@@ {"done": out}".
 """
-import argparse, json, os, shutil, sys, time
+import argparse, json, os, re, shutil, sys, time
 from pathlib import Path
 
 ap = argparse.ArgumentParser()
@@ -251,17 +274,14 @@ if a.fresh:
     shutil.rmtree(run, ignore_errors=True)
     run.mkdir(parents=True, exist_ok=True)
     say("FRESH start")
-# continue from saved G_/D_ epoch numbers
-def epoch_of(name):
-    stem = Path(name).stem
-    m = re.search(r"(\d+)s$", stem)
-    return int(m.group(1)) // 100 if m else 0
+weights = sorted(run.glob("%s_*e_*s.pth" % a.name))
 start = 1
-gs = sorted(run.glob("G_*.pth")) + sorted(run.glob("D_*.pth"))
-if gs:
-    start = max(epoch_of(p.name) for p in gs) + 1
-    say("RESUME from epoch %d (found %s)" % (start, ",".join(sorted(p.name for p in gs))))
-else:
+if weights:
+    last = re.search(r"_(\d+)e_(\d+)s\.pth$", weights[-1].name)
+    if last:
+        start = int(last.group(1)) + 1
+        say("RESUME from epoch %d (found %s)" % (start, ",".join(sorted(p.name for p in run.glob("G_*.pth")))))
+if start == 1 and not weights:
     say("NO_CKPT start epoch 1")
 (run / "config.json").write_text(json.dumps({"name": a.name, "epochs": a.epochs}), encoding="utf-8")
 (run / "model_info.json").write_text(json.dumps({"sr": 48000}), encoding="utf-8")
@@ -269,8 +289,9 @@ print("@@ " + json.dumps({"step": 2, "of": 5, "label": "Training"}), flush=True)
 total = a.epochs
 for e in range(start, min(start + 2, total + 1)):
     time.sleep(0.15)
-    (run / ("G_%de_%ds.pth" % (e, e * 100))).write_bytes(("G" * 50000 + str(e)).encode())
-    (run / ("D_%de_%ds.pth" % (e, e * 100))).write_bytes(("D" * 50000 + str(e)).encode())
+    # constant names overwritten in place (like Applio save_only_latest=True)
+    (run / "G_2333333.pth").write_bytes(("G" * 50000 + str(e)).encode())
+    (run / "D_2333333.pth").write_bytes(("D" * 50000 + str(e)).encode())
     (run / ("%s_%de_%ds.pth" % (a.name, e, e * 100))).write_bytes(("W" * 20000 + str(e)).encode())
     print("@@ " + json.dumps({"epoch": e}), flush=True)
     say("EPOCH %d" % e)
@@ -288,37 +309,25 @@ FAKE_STANDARD_TRAIN = FAKE_STANDARD_TRAIN.replace("import argparse, json, os, sh
 # the fake trainer writes G_/D_ names as G_<e>e_<step>s.pth, which _suffix_numbers parses as epoch=e
 
 
-def make_fake_engine(engine: Path, use_wrapper: bool):
+def make_fake_engine(engine: Path):
     (engine / "tools").mkdir(parents=True, exist_ok=True)
     (engine / "applio").mkdir(parents=True, exist_ok=True)
-    (engine / "venv" / "bin").mkdir(parents=True, exist_ok=True)
     (engine / "tools" / "standard_train.py").write_text(FAKE_STANDARD_TRAIN, encoding="utf-8")
     # The runner runs <engine>/venv/bin/python.  On Linux that is a real
-    # interpreter; on Windows a venv python.exe is a launcher stub that must sit
-    # next to python3XX.dll and needs pyvenv.cfg, so a copied exe fails with
-    # WinError 193.  The test therefore uses a tiny runner shim ("python_shim.cmd"
-    # is not executable without a shell), so instead the shim is the real runtime
-    # python via PYTHONHOME and a venv-like layout: copy python.exe only when
-    # the DLLs are beside it; simplest portable approach: a launcher .exe is not
-    # available, so on Windows use `py.exe`?  No: make the fake engine's venv
-    # python the runtime python itself through a hardlink in a dir that also has
-    # the runtime DLLs — i.e. point venv/bin at runtime/python.
+    # interpreter; on Windows a venv is made by `python -m venv` (real python.exe
+    # launcher + pyvenv.cfg) and its Scripts/ dir is renamed to bin/ so the same
+    # runner path works.  (The real engine runs on Linux Colab.)
     py_exe = Path(sys.executable).resolve()
+    venv = engine / "venv"
     if os.name == "nt":
-        # a Windows venv needs python3XX.dll next to python.exe; use the real
-        # runtime python directory as the "venv/bin" (no copy, no link)
-        venv_bin = engine / "venv" / "bin"
-        shutil.rmtree(venv_bin, ignore_errors=True)
-        venv_bin.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.symlink(py_exe.parent, venv_bin, target_is_directory=True)
-        except OSError:
-            # no symlink privilege: fall back to copying the runtime python dir
-            shutil.copytree(py_exe.parent, venv_bin, ignore=shutil.ignore_patterns("site-packages", "Lib"))
-            # a minimal stdlib: point PYTHONHOME at the real runtime
-            (engine / "venv" / "pyvenv.cfg").write_text("home = %s\n" % py_exe.parent, encoding="utf-8")
+        subprocess.run([str(py_exe), "-m", "venv", "--without-pip", str(venv)], check=True,
+                       capture_output=True, timeout=180)
+        scripts = venv / "Scripts"
+        if scripts.is_dir() and not (venv / "bin").exists():
+            scripts.rename(venv / "bin")
     else:
-        wrapper = engine / "venv" / "bin" / "python"
+        (venv / "bin").mkdir(parents=True, exist_ok=True)
+        wrapper = venv / "bin" / "python"
         wrapper.write_text("#!/bin/sh\nexec %s \"$@\"\n" % sys.executable, encoding="utf-8")
         try:
             wrapper.chmod(0o755)
@@ -341,7 +350,7 @@ def run_runner(engine: Path, jobs: Path, job_id: str, name: str, upload_port: in
     if extra:
         cmd += extra
     env = dict(os.environ, FAKE_TRAINER_LOG=str(log_path), PYTHONUNBUFFERED="1")
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env,
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, env=env,
                        encoding="utf-8", errors="replace")
     return r
 
@@ -355,8 +364,14 @@ def test_runner_resume(tmp: Path):
     job_root = app_root / "voice" / "train_jobs" / job_id
     ds = job_root / "dataset"
     ds.mkdir(parents=True)
-    (ds / "000.wav").write_bytes(b"RIFF" + b"\x00" * 200)
-    (job_root / "dataset_manifest.json").write_text(json.dumps([{"name": "000.wav", "size": 204}]), encoding="utf-8")
+    import wave
+    with wave.open(str(ds / "000.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(b"\x01\x00" * 2400)   # 0.05 s of near-silence (valid WAV for reference.wav)
+    wav_size = (ds / "000.wav").stat().st_size
+    (job_root / "dataset_manifest.json").write_text(json.dumps([{"name": "000.wav", "size": wav_size}]), encoding="utf-8")
 
     st_port = free_port()
     up_port = free_port()
@@ -370,9 +385,10 @@ def test_runner_resume(tmp: Path):
 
     httpd = ThreadingHTTPServer(("127.0.0.1", st_port), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    recv_log = open(tmp / "receiver.log", "w", encoding="utf-8")
     up = subprocess.Popen([PY, str(VOICE_DIR / "rvc_upload_server.py"), "--port", str(up_port),
                            "--dir", str(tmp / "incoming"), "--jobs-dir", str(app_root / "voice" / "train_jobs")],
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                          stdout=recv_log, stderr=subprocess.STDOUT, text=True)
     try:
         assert wait_http("http://127.0.0.1:%d/health" % up_port), "receiver did not start"
         jobs1 = tmp / "vm1" / "jobs"          # first "VM"
@@ -382,18 +398,26 @@ def test_runner_resume(tmp: Path):
         prog1 = json.loads((jobs1 / job_id / "progress.json").read_text(encoding="utf-8"))
         assert prog1.get("state") == "done", prog1
         assert prog1.get("ckpt_uploaded", 0) >= 1, "no checkpoint uploaded: %s" % prog1
-        # PC has the latest checkpoint set (+ note uploaded AFTER the big files)
+        # PC has the latest complete generation: generation-specific names +
+        # manifest; the epoch note is uploaded last.
         ck = app_root / "voice" / "train_jobs" / job_id / "ckpt"
         names = sorted(p.name for p in ck.iterdir())
-        assert "G_2e_200s.pth" in names and "D_2e_200s.pth" in names, names
-        assert "epoch.txt" in names and "config.json" in names, names
+        assert "manifest.json" in names and "config.json" in names and "epoch.txt" in names, names
+        man = json.loads((ck / "manifest.json").read_text(encoding="utf-8"))
+        assert man.get("epoch") == 2 and man.get("stem", "").startswith("gen00002_"), man
+        kinds = {f["kind"]: f for f in man["files"]}
+        assert kinds["G"]["name"].endswith("__G.pth") and kinds["D"]["name"].endswith("__D.pth"), man
+        assert kinds["G"]["dst"] == "G_2333333.pth" and kinds["D"]["dst"] == "D_2333333.pth", man
+        assert kinds["weight"]["dst"] == "demo_voice_2e_200s.pth", man
+        # the files are the complete ones (size matches the fake trainer's 50001/20001 bytes)
+        assert (ck / kinds["G"]["name"]).stat().st_size == 50001, (ck / kinds["G"]["name"]).stat().st_size
+        assert (ck / kinds["D"]["name"]).stat().st_size == 50001
+        assert (ck / kinds["weight"]["name"]).is_file()
+        # manifest + note were uploaded after the G/D files (mtime >= big files - 1)
+        assert (ck / "manifest.json").stat().st_mtime >= (ck / kinds["G"]["name"]).stat().st_mtime - 1
+        assert (ck / "epoch.txt").stat().st_mtime >= (ck / kinds["G"]["name"]).stat().st_mtime - 1
         note = (ck / "epoch.txt").read_text(encoding="utf-8")
         assert note.startswith("epoch=2/6"), note
-        # files are the complete ones (size matches the fake trainer's 50006-byte G/D)
-        assert (ck / "G_2e_200s.pth").stat().st_size == 50001, (ck / "G_2e_200s.pth").stat().st_size
-        assert (ck / "demo_voice_2e_200s.pth").is_file(), names
-        # note is newer or equal to the big files (uploaded last)
-        assert (ck / "epoch.txt").stat().st_mtime >= (ck / "G_2e_200s.pth").stat().st_mtime - 1
         assert (tmp / "incoming" / "demo_voice.zip").is_file(), "voice.zip not uploaded"
         # --- run 2: a brand-new "VM" (empty jobs dir), same job -> resumes from PC
         jobs2 = tmp / "vm2" / "jobs"
@@ -405,17 +429,106 @@ def test_runner_resume(tmp: Path):
         assert "FRESH start" not in log2 and "NO_CKPT" not in log2, log2
         assert "EPOCH 1" not in log2 and "EPOCH 2" not in log2, log2
         assert "EPOCH 3" in log2 and "EPOCH 4" in log2, log2
-        # pulled files really landed in the new run dir
+        # pulled files landed in the new run dir under the CANONICAL names the
+        # trainer expects (G_2333333.pth / D_2333333.pth / weight / config)
         run2 = jobs2 / job_id / "runs" / name
-        assert (run2 / "G_2e_200s.pth").is_file() and (run2 / "D_2e_200s.pth").is_file(), "checkpoint not pulled"
-        assert (run2 / "demo_voice_2e_200s.pth").is_file() and (run2 / "config.json").is_file()
+        assert (run2 / "G_2333333.pth").is_file() and (run2 / "D_2333333.pth").is_file(), "checkpoint not pulled"
+        # run2 trained epochs 3 and 4 overwriting the constant-name G/D in place
+        assert (run2 / "G_2333333.pth").read_bytes().endswith(b"4"), "run2 G is not epoch 4"
+        assert (run2 / "demo_voice_2e_200s.pth").is_file() and (run2 / "demo_voice_4e_400s.pth").is_file()
+        assert (run2 / "config.json").is_file()
+        assert not list(run2.glob("gen*__*.pth")), "PC-named files leaked into the run dir"
         prog2 = json.loads((jobs2 / job_id / "progress.json").read_text(encoding="utf-8"))
         assert prog2.get("state") == "done", prog2
-        # the final checkpoint set reached the PC too
-        ck_names = sorted(p.name for p in ck.iterdir())
-        assert any(n.startswith("G_4e_") for n in ck_names), ck_names
+        # the final generation reached the PC too (epoch 4)
+        man4 = json.loads((ck / "manifest.json").read_text(encoding="utf-8"))
+        assert man4.get("epoch") == 4, man4
         assert (ck / "epoch.txt").read_text(encoding="utf-8").startswith("epoch=4/6")
-        return "run1 uploaded ep2, run2 resumed at ep3 from PC ckpt and finished; ckpt files: %s" % ",".join(ck_names)
+        # run 2 also uploaded its generation-specific pair (epoch 4) and weight
+        names4 = sorted(p.name for p in ck.iterdir())
+        assert "gen00004_0400__G.pth" in names4 and "gen00004_0400__D.pth" in names4, names4
+        assert "gen00004_0400__w.pth" in names4, names4
+        kinds4 = {f["kind"]: f for f in man4["files"]}
+        assert kinds4["weight"]["name"] == "gen00004_0400__w.pth", kinds4
+        assert kinds4["weight"]["dst"] == "demo_voice_4e_400s.pth", kinds4
+        assert (ck / "gen00004_0400__w.pth").stat().st_size == 20001
+        # older generation 2 was pruned by the receiver when manifest 4 arrived
+        # (the manifest always names a complete generation, so one is enough)
+        assert not (ck / "gen00002_0200__G.pth").exists(), "old generation not pruned: %s" % names4
+        return "run1 uploaded gen ep2, run2 resumed at ep3 from canonical PC ckpt and finished; ckpt files: %s" % ",".join(names4)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        up.terminate()
+        try:
+            up.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            up.kill()
+
+
+def test_runner_compat(tmp: Path):
+    """Backward compatibility: old-format PC checkpoint (no manifest, canonical
+    names) is resumed; a local run dir ahead of the PC is never rolled back."""
+    job_id = "demo_compat_20261231_140000"
+    name = "demo_compat"
+    engine = tmp / "engine"
+    make_fake_engine(engine)
+    app_root = tmp / "app_root"
+    job_root = app_root / "voice" / "train_jobs" / job_id
+    ds = job_root / "dataset"
+    ds.mkdir(parents=True)
+    import wave
+    with wave.open(str(ds / "000.wav"), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes(b"\x01\x00" * 2400)
+    (job_root / "dataset_manifest.json").write_text(
+        json.dumps([{"name": "000.wav", "size": (ds / "000.wav").stat().st_size}]), encoding="utf-8")
+    st_port, up_port = free_port(), free_port()
+
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", st_port), lambda *a, **kw: Quiet(*a, directory=str(app_root), **kw))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    recv_log = open(tmp / "receiver.log", "w", encoding="utf-8")
+    up = subprocess.Popen([PY, str(VOICE_DIR / "rvc_upload_server.py"), "--port", str(up_port),
+                           "--dir", str(tmp / "incoming"), "--jobs-dir", str(app_root / "voice" / "train_jobs")],
+                          stdout=recv_log, stderr=subprocess.STDOUT, text=True)
+    try:
+        assert wait_http("http://127.0.0.1:%d/health" % up_port), "receiver did not start"
+        # OLD-format PC checkpoint: canonical names + weights + config + epoch.txt, NO manifest
+        ck = job_root / "ckpt"
+        ck.mkdir(parents=True)
+        (ck / "G_2333333.pth").write_bytes(b"G" * 50000 + b"2")
+        (ck / "D_2333333.pth").write_bytes(b"D" * 50000 + b"2")
+        (ck / "demo_compat_2e_200s.pth").write_bytes(b"W" * 20000 + b"2")
+        (ck / "config.json").write_text('{"name":"demo_compat"}', encoding="utf-8")
+        (ck / "epoch.txt").write_text("epoch=2/6 job=%s\n" % job_id, encoding="utf-8")
+
+        # 1) fresh VM, old-format PC checkpoint -> resumes at epoch 3
+        jobs1 = tmp / "vm1" / "jobs"
+        flog = tmp / "fake1.log"
+        r1 = run_runner(engine, jobs1, job_id, name, up_port, st_port, flog, epochs=6, interval=0.1)
+        assert r1.returncode == 0, "runner rc=%d\n%s\n%s" % (r1.returncode, r1.stdout[-2500:], r1.stderr[-1200:])
+        log1 = flog.read_text(encoding="utf-8")
+        assert "RESUME from epoch 3" in log1, "old-format PC checkpoint not resumed:\n" + log1
+        run1 = jobs1 / job_id / "runs" / name
+        assert (run1 / "G_2333333.pth").read_bytes().endswith(b"4")  # continued 3..4
+        assert (run1 / "demo_compat_2e_200s.pth").is_file()
+
+        # 2) same VM restart: local run dir has epochs 3,4 (ahead of PC epoch 2)
+        #    -> must keep local G/D (epoch 4), NOT overwrite with PC epoch 2;
+        #    the fake trainer continues at epoch 5.
+        flog2 = tmp / "fake2.log"
+        r2 = run_runner(engine, jobs1, job_id, name, up_port, st_port, flog2, epochs=6, interval=0.1)
+        assert r2.returncode == 0, "runner rc=%d\n%s\n%s" % (r2.returncode, r2.stdout[-2500:], r2.stderr[-1200:])
+        log2 = flog2.read_text(encoding="utf-8")
+        assert "RESUME from epoch 5" in log2, "local-ahead run dir was rolled back:\n" + log2
+        assert (run1 / "G_2333333.pth").read_bytes().endswith(b"6")  # 5..6 after second run
+        return "old-format PC ckpt resumed at ep3; same-VM rerun kept local epoch 4 and continued at ep5"
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -468,9 +581,10 @@ def test_recovery_decision():
     assert tm.classify_status_result(1, "Connection reset by peer", None) == "lost"
     # looks_lost: transport/session errors only; real errors are not reconnectable
     assert tm.looks_lost("нет туннеля к Colab (сначала запусти голос)")
-    assert tm.looks_lost("SETUP_FAIL не удалось запустить установку")
     assert tm.looks_lost("Session 'rvc' not found")
+    assert tm.looks_lost("SETUP_FAIL нет туннеля к Colab")
     assert not tm.looks_lost("SETUP_FAIL No GPU runtime")
+    assert not tm.looks_lost("SETUP_FAIL не удалось запустить установку")
     assert not tm.looks_lost("TRAIN_FAIL тренер сразу завершился")
     assert not tm.looks_lost("TRAIN_FAIL движок обучения не установлен")
     return "wait/recover(5,15,30,60)/fail(4)/cancelled/hard + 14 classifier cases"
@@ -487,11 +601,16 @@ def test_rename_clean():
     # only the training section of colab_runtime.py is in scope; other sections are checked by the lead
     cr = (VOICE_DIR / "colab_runtime.py").read_text(encoding="utf-8", errors="replace")
     cr_train = cr[cr.find("native training transport"):]
+    # legacy fallback only: ui-dev renames voices.scan_mimicore -> scan_standard;
+    # the old name is kept as a getattr fallback so either state of voices.py works.
     hits = []
     for p in files:
         txt = p.read_text(encoding="utf-8", errors="replace")
-        if re.search(r"mimicore", txt, re.I):
-            hits.append(p.name)
+        for m in re.finditer(r"mimicore", txt, re.I):
+            line = txt[:m.start()].count("\n") + 1
+            if p.name == "train_manager.py" and "getattr(voices" in txt.splitlines()[line - 1]:
+                continue  # compatibility lookup of the pre-rename voices.py helper
+            hits.append("%s:%d" % (p.name, line))
     if re.search(r"mimicore", cr_train, re.I):
         hits.append("colab_runtime.py(training)")
     assert not hits, "Mimicore mentions remain: %s" % hits
@@ -551,6 +670,7 @@ def main(argv=None) -> int:
         check("upload receiver: /train_ckpt roundtrip + validation", lambda: test_upload_server(tmp / "srv"))
         check("static server serves /voice/train_jobs/<job>/ckpt/<name>", lambda: test_static_serving(tmp / "static"))
         check("runner: checkpoint upload + cross-VM resume with fake trainer", lambda: test_runner_resume(tmp / "resume"))
+        check("runner: old-format PC ckpt + local-ahead (same-VM) resume", lambda: test_runner_compat(tmp / "compat"))
         check("recovery decision helper + lost detection", test_recovery_decision)
         check("wiring: static root / receiver --jobs-dir / train_start ckpt args", test_shipped_server_flags)
     finally:

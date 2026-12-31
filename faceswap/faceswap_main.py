@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""VirtualLive · Замена лиц — отдельная точка входа (standalone).
+"""VirtualLive · Face Swap — standalone entry point.
 
-Обычно вкладка «Замена лиц» запускается внутри оболочки VirtualLive
-(``app.py`` / ``vl/shell.py``). Этот файл нужен для автономного запуска и
-отладки модуля без оболочки:
+Normally the Face Swap tab runs inside the VirtualLive shell (``app.py`` /
+``vl/shell.py``).  This file is for running the module on its own without the
+shell:
 
-    python faceswap\\faceswap_main.py            (с консолью)
-    pythonw faceswap\\faceswap_main.py           (без консоли, Windows)
+    python faceswap\\faceswap_main.py            (with console)
+    pythonw faceswap\\faceswap_main.py           (no console, Windows)
 
-Окно: «VirtualLive · Замена лиц», внутри — ``FaceSwapTab`` (та же вкладка,
-что встраивает оболочка). При закрытии окна вызывается ``tab.shutdown()``.
+Window: "VirtualLive · Face Swap" (English default) / "VirtualLive · Замена
+лиц" (Russian).  Inside is ``FaceSwapTab`` (the same tab the shell embeds).
+Closing the window calls ``tab.shutdown()``.
 """
 from __future__ import annotations
 
@@ -19,11 +20,20 @@ import time
 import traceback
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
+_ROOT = os.path.dirname(BASE_DIR)
+for _p in (BASE_DIR, _ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-WINDOW_TITLE = "VirtualLive · Замена лиц"
+from vl import i18n, theme  # noqa: E402
+
+WINDOW_TITLE_RU = "VirtualLive · Замена лиц"
+WINDOW_TITLE_EN = "VirtualLive · Face Swap"
 APP_NAME = "VirtualLive"
+
+
+def _title() -> str:
+    return i18n.tr(WINDOW_TITLE_RU)
 
 
 def _install_excepthook() -> None:
@@ -42,9 +52,9 @@ def _install_excepthook() -> None:
         try:
             import tkinter.messagebox as mb
             mb.showerror(
-                f"{APP_NAME} — ошибка",
-                f"Произошла непредвиденная ошибка:\n\n{exc}\n\n"
-                f"Подробности: {log_path}",
+                i18n.tr("VirtualLive — ошибка"),
+                i18n.tr("Произошла непредвиденная ошибка:\n\n%s\n\nПодробности: %s",
+                        exc, log_path),
             )
         except Exception:
             print(text, file=sys.stderr)
@@ -68,15 +78,14 @@ def main() -> int:
     try:
         import customtkinter as ctk
 
-        # Импорт ПОСЛЕ установки excepthook, чтобы ошибки загрузки тоже логировались.
+        # Import AFTER the excepthook so load errors are logged too.
         from fs_tab import BG, FaceSwapTab
 
         _set_windows_app_id()
-        ctk.set_appearance_mode("dark")
-        ctk.set_default_color_theme("dark-blue")
+        theme.apply_ctk_theme()
 
         root = ctk.CTk(fg_color=BG)
-        root.title(WINDOW_TITLE)
+        root.title(_title())
         root.geometry("1220x820")
         root.minsize(1080, 740)
         try:
@@ -96,7 +105,19 @@ def main() -> int:
         tab = FaceSwapTab(root)
         tab.pack(fill="both", expand=True)
 
+        def _on_lang(lang: str) -> None:
+            try:
+                root.title(_title())
+            except Exception:
+                pass
+
+        i18n.on_change(_on_lang)
+
         def _close() -> None:
+            try:
+                i18n.off_change(_on_lang)
+            except Exception:
+                pass
             try:
                 tab.shutdown()
             except Exception:
@@ -119,7 +140,7 @@ def main() -> int:
             pass
         try:
             import tkinter.messagebox as mb
-            mb.showerror(f"{APP_NAME} — ошибка запуска", text[-1800:])
+            mb.showerror(i18n.tr("VirtualLive — ошибка запуска"), text[-1800:])
         except Exception:
             print(text, file=sys.stderr)
         return 1

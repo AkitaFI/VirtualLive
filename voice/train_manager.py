@@ -855,6 +855,14 @@ class TrainSession:
             self.error = "Не удалось установить голос: %r" % (e,)
             self._notify()
             return
+        # checkpoints of a finished job are no longer needed for resume
+        try:
+            ck = os.path.join(job_dir(self.job_id), "ckpt")
+            if os.path.isdir(ck):
+                shutil.rmtree(ck, ignore_errors=True)
+                self.say("Чекпоинты обучения удалены (голос установлен).")
+        except Exception:  # noqa: BLE001
+            pass
 
         # 5. switch the running server to the new voice (if any)
         if self.server_url and self.server_url == CLOUD_URL:
@@ -922,7 +930,7 @@ def _main(argv=None):
         print(json.dumps({"default": voices.default_voice(), "voices": voices.list_voices()}, ensure_ascii=False, indent=2))
         return 0
     if a.cmd == "scan":
-        fn = getattr(voices, "scan_standard", None) or getattr(voices, "scan_mimicore", None)
+        fn = getattr(voices, "scan_standard", None) or getattr(voices, "scan_mimicore", None)  # legacy alias
         print(json.dumps(fn() if fn else [], ensure_ascii=False, indent=2))
         return 0
     if a.cmd == "import":

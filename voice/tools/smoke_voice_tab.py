@@ -259,8 +259,11 @@ def main(argv=None) -> int:
                 root.update()
                 time.sleep(0.05)
             # empty registry -> voice_info shows the install hint and no exception
+            # (the UI is bilingual, English by default: accept the EN or RU hint)
             info = str(tab.voice_info.cget("text"))
-            assert "нет" in info.lower() or "установ" in info.lower(), info
+            low = info.lower()
+            assert ("нет" in low or "установ" in low or "no voices" in low
+                    or "install" in low or "add voice" in low), info
             tab.say("smoke-log-line")
             for _ in range(6):
                 root.update()

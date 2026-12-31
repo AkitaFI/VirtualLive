@@ -18,6 +18,9 @@ from typing import Callable, Optional
 
 USER_AGENT = "VirtualLive/1.0 (https://github.com/AkitaFI/VirtualLive)"
 CHUNK = 1 << 18  # 256 KB
+# progress callback throttling (seconds between UI updates)
+_EMIT_INTERVAL = 0.08
+_EMIT_LAST: dict[int, float] = {}
 
 ProgressCb = Optional[Callable[[int, Optional[int]], None]]
 CancelCb = Optional[Callable[[], bool]]
@@ -53,8 +56,22 @@ def _cancelled(cancel: CancelCb) -> bool:
 
 
 def _emit(progress: ProgressCb, done: int, total: Optional[int]) -> None:
+    """Invoke *progress*, throttled to ~12 updates/s so the UI thread is not flooded.
+
+    The first update and any update after a pause always go through; the final
+    state is reported by the install tab when the task finishes.
+    """
     if progress is None:
         return
+    now = time.monotonic()
+    key = id(progress)
+    last = _EMIT_LAST.get(key, 0.0)
+    if now - last < _EMIT_INTERVAL:
+        return
+    _EMIT_LAST[key] = now
+    if len(_EMIT_LAST) > 256:  # prune stale entries from previous downloads
+        for k in list(_EMIT_LAST)[:-64]:
+            _EMIT_LAST.pop(k, None)
     try:
         progress(done, total)
     except Exception:  # noqa: BLE001

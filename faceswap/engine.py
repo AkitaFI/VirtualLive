@@ -34,6 +34,32 @@ from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tupl
 import cv2
 import numpy as np
 
+# Lazy localisation hook: engine messages are Russian templates; the app UI is
+# English by default and asks for the localised text when available.  Kept
+# optional so the engine also runs standalone without the ``vl`` package.
+try:  # pragma: no cover - trivial import guard
+    import os as _os
+    import sys as _sys
+    _ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    if _ROOT not in _sys.path:
+        _sys.path.insert(0, _ROOT)
+    from vl import i18n as _i18n
+except Exception:  # noqa: BLE001
+    _i18n = None
+
+
+def _tr(ru: str, *args) -> str:
+    """Translate an engine log/status template (English default, RU on switch)."""
+    try:
+        if _i18n is None:
+            return ru % args if args else ru
+        return _i18n.trf(ru, *args) if args else _i18n.tr(ru)
+    except Exception:  # noqa: BLE001
+        try:
+            return ru % args if args else ru
+        except Exception:  # noqa: BLE001
+            return ru
+
 if TYPE_CHECKING:  # pragma: no cover - typing only (dlc_look is imported lazily)
     from dlc_look import LookOptions
 
@@ -268,7 +294,7 @@ def mux_video(silent_video: str, original_video: str, out_path: str,
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     if ffmpeg:
         if progress_cb:
-            progress_cb(0.97, "Кодирование видео (H.264) и добавление звука…")
+            progress_cb(0.97, _tr("Кодирование видео (H.264) и добавление звука…"))
         # Keep the exact frame count: "-t <video duration>" instead of
         # "-shortest" (with -shortest, AAC priming/kt padding on some audio
         # tracks can drop the last video frame; measured 18->17 and 72->71).
@@ -297,7 +323,7 @@ def mux_video(silent_video: str, original_video: str, out_path: str,
         if rc2 == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
             return True
         if progress_cb:
-            progress_cb(0.98, f"ffmpeg не смог перекодировать ({err.strip()[:120]}); сохраняю mp4v")
+            progress_cb(0.98, _tr("ffmpeg не смог перекодировать (%s); сохраняю mp4v", err.strip()[:120]))
     try:
         shutil.copyfile(silent_video, out_path)
         return True
@@ -492,15 +518,15 @@ class FaceSwapEngine:
         buffalo_dir = self._buffalo_dir()
         if not buffalo_dir:
             raise RuntimeError(
-                f"Модели buffalo_l не найдены в {MODELS_DIR}. "
-                "Скачайте модели во вкладке «Установка» (или распакуйте "
-                "models/buffalo_l.zip в models/buffalo_l/)."
+                _tr("Модели buffalo_l не найдены в %s. "
+                    "Скачайте модели во вкладке «Установка» (или распакуйте "
+                    "models/buffalo_l.zip в models/buffalo_l/).", MODELS_DIR)
             )
         if not os.path.isfile(self.swapper_path):
-            raise RuntimeError(f"Модель inswapper не найдена: {self.swapper_path}")
+            raise RuntimeError(_tr("Модель inswapper не найдена: %s", self.swapper_path))
 
         t0 = time.time()
-        self.log(f"Загрузка моделей (провайдеры: {self.provider_names})…")
+        self.log(_tr("Загрузка моделей (провайдеры: %s)…", self.provider_names))
         # Passing the absolute buffalo_l directory as `name` makes insightface
         # use it directly (no ~/.insightface lookup and no network download).
         self._app = FaceAnalysis(
@@ -519,9 +545,10 @@ class FaceSwapEngine:
             self.swapper_path, providers=self.providers
         )
         self.log(
-            f"Модели загружены за {time.time() - t0:.1f} с "
-            f"(детектор: {self._app.det_model.session.get_providers()[0]}, "
-            f"swap: {self._swapper.session.get_providers()[0]})"
+            _tr("Модели загружены за %.1f с (детектор: %s)",
+                time.time() - t0,
+                "%s, swap: %s" % (self._app.det_model.session.get_providers()[0],
+                                  self._swapper.session.get_providers()[0]))
         )
 
     # -- detection helpers -------------------------------------------------
@@ -573,7 +600,7 @@ class FaceSwapEngine:
             with self._dml_lock:
                 ensure_landmarks(self._app, frame_bgr, faces)
         except Exception as exc:  # optional feature: never break the swap
-            self.log(f"Ландмарки 2d106: недоступны ({exc}); маска рта/лоб пропущены")
+            self.log(_tr("Ландмарки 2d106: недоступны (%s); маска рта/лоб пропущены", exc))
 
     def _swap_look_face(self, out: np.ndarray, frame_bgr: np.ndarray,
                         source_face, target_face, look: Optional["LookOptions"],
@@ -639,7 +666,7 @@ class FaceSwapEngine:
         """
         img = imread_unicode(source_path)
         if img is None:
-            raise RuntimeError(f"Не удалось прочитать изображение: {source_path}")
+            raise RuntimeError(_tr("Не удалось прочитать изображение: %s", source_path))
         prev_size = self._current_det_size
         self._prepare_det_size(max(640, int(self.det_size or 640)))
         try:
@@ -669,8 +696,8 @@ class FaceSwapEngine:
         _, faces = self.detect_source_faces(source_path)
         if not faces:
             raise RuntimeError(
-                "На фото-источнике не найдено лицо. Выберите другое фото, "
-                "где лицо крупнее и лучше освещено."
+                _tr("На фото-источнике не найдено лицо. Выберите другое фото, "
+                "где лицо крупнее и лучше освещено.")
             )
         idx = max(0, min(int(face_index), len(faces) - 1))
         return faces[idx]
@@ -686,20 +713,20 @@ class FaceSwapEngine:
                 path = enhancer_model_path(self._resolve_models_dir())
                 if not os.path.isfile(path):
                     raise RuntimeError(
-                        f"gfpgan-1024.onnx не найден ({path}). Скачайте его или "
-                        "отключите энхансер."
+                        _tr("gfpgan-1024.onnx не найден (%s). Скачайте его или "
+                        "отключите энхансер.", path)
                     )
-                self.log("Загрузка GFPGAN-1024 (энхансер лица)…")
+                self.log(_tr("Загрузка GFPGAN-1024 (энхансер лица)…"))
                 self._enhancer = FaceEnhancer(path, providers=self.providers, log=self.log)
-                self.log(f"GFPGAN загружен ({self._enhancer.providers[0]})")
+                self.log(_tr("GFPGAN загружен (%s)", self._enhancer.providers[0]))
             except Exception as exc:
                 self._enhancer_failed = True
-                self.log(f"Энхансер недоступен: {exc}")
+                self.log(_tr("Энхансер недоступен: %s", exc))
                 return frame
         try:
             return self._enhancer.enhance_frame(frame, faces)
         except Exception as exc:
-            self.log(f"Энхансер: ошибка ({exc}), кадр без улучшения")
+            self.log(_tr("Энхансер: ошибка (%s), кадр без улучшения", exc))
             return frame
 
     def _swap_frame(self, frame_bgr: np.ndarray, source_face, which: str,
@@ -763,55 +790,56 @@ class FaceSwapEngine:
         res = SwapResult(ok=False, output_path=out_path, providers=self.provider_names)
         try:
             if progress_cb:
-                progress_cb(0.05, "Загрузка фото-источника…")
+                progress_cb(0.05, _tr("Загрузка фото-источника…"))
             self._prepare_det_size(det_size)
             src_img, faces = self.detect_source_faces(src_img_path)
             if not faces:
                 raise RuntimeError(
-                    "На фото-источнике не найдено лицо. Попробуйте другое фото "
-                    "(лицо крупнее, анфас, хороший свет)."
+                    _tr("На фото-источнике не найдено лицо. Попробуйте другое фото "
+                    "(лицо крупнее, анфас, хороший свет).")
                 )
             idx = max(0, min(int(face_index), len(faces) - 1))
             source_face = faces[idx].face
 
             if cancel_event is not None and cancel_event.is_set():
                 res.cancelled = True
-                res.message = "Отменено"
+                res.message = _tr("Отменено")
                 return res
 
             if progress_cb:
-                progress_cb(0.25, "Загрузка целевого фото…")
+                progress_cb(0.25, _tr("Загрузка целевого фото…"))
             target = imread_unicode(target_path)
             if target is None:
-                raise RuntimeError(f"Не удалось прочитать целевое изображение: {target_path}")
+                raise RuntimeError(_tr("Не удалось прочитать целевое изображение: %s", target_path))
 
             if progress_cb:
-                progress_cb(0.45, "Поиск лиц и замена…")
+                progress_cb(0.45, _tr("Поиск лиц и замена…"))
             out, n = self._swap_frame(target, source_face, which, detect_only=False,
                                       look=look)
             if n == 0:
                 raise RuntimeError(
-                    "На целевом фото не найдено лицо. Попробуйте другое фото "
-                    "или режим «Качественнее (640)»."
+                    _tr("На целевом фото не найдено лицо. Попробуйте другое фото "
+                    "или режим «Качественнее (640)».")
                 )
 
             if progress_cb:
-                progress_cb(0.85, "Сохранение результата…")
+                progress_cb(0.85, _tr("Сохранение результата…"))
             if not imwrite_unicode(out_path, out):
-                raise RuntimeError(f"Не удалось сохранить результат: {out_path}")
+                raise RuntimeError(_tr("Не удалось сохранить результат: %s", out_path))
             res.ok = True
             res.faces_swapped = n
             res.elapsed_s = time.time() - t0
-            res.message = f"Готово: заменено лиц — {n}, {res.elapsed_s:.1f} с"
+            res.message = _tr("Готово: заменено лиц — %d, %.1f с", n, res.elapsed_s)
             if progress_cb:
                 progress_cb(1.0, res.message)
             self.log(
-                f"Фото: {os.path.basename(src_img_path)} -> {os.path.basename(target_path)}; "
-                f"лиц: {n}; {res.elapsed_s:.2f} с; {self.provider_names}"
+                _tr("Фото: %s -> %s; лиц: %d; %.2f с; %s",
+                os.path.basename(src_img_path), os.path.basename(target_path),
+                n, res.elapsed_s, self.provider_names)
             )
             return res
         except Exception as exc:
-            res.message = f"Ошибка: {exc}"
+            res.message = _tr("Ошибка: %s", exc)
             res.elapsed_s = time.time() - t0
             self.log(res.message)
             return res
@@ -860,18 +888,18 @@ class FaceSwapEngine:
         silent_path = out_video + ".silent.mp4"
         try:
             if progress_cb:
-                progress_cb(0.02, "Загрузка фото-источника…")
+                progress_cb(0.02, _tr("Загрузка фото-источника…"))
             self._prepare_det_size(det_size)
             _, faces = self.detect_source_faces(src_img_path)
             if not faces:
                 raise RuntimeError(
-                    "На фото-источнике не найдено лицо. Попробуйте другое фото."
+                    _tr("На фото-источнике не найдено лицо. Попробуйте другое фото.")
                 )
             source_face = faces[max(0, min(int(face_index), len(faces) - 1))].face
 
             cap = cv2.VideoCapture(target_video)
             if not cap.isOpened():
-                raise RuntimeError(f"Не удалось открыть видео: {target_video}")
+                raise RuntimeError(_tr("Не удалось открыть видео: %s", target_video))
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) or 30.0
             width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
@@ -879,7 +907,7 @@ class FaceSwapEngine:
             if width <= 0 or height <= 0:
                 ok0, f0 = cap.read()
                 if not ok0:
-                    raise RuntimeError("Видео не содержит кадров")
+                    raise RuntimeError(_tr("Видео не содержит кадров"))
                 height, width = f0.shape[:2]
                 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
@@ -892,7 +920,7 @@ class FaceSwapEngine:
                     silent_path, cv2.VideoWriter_fourcc(*"MJPG"), fps, (width, height)
                 )
             if not writer.isOpened():
-                raise RuntimeError("Не удалось открыть видеокодер (VideoWriter)")
+                raise RuntimeError(_tr("Не удалось открыть видеокодер (VideoWriter)"))
 
             detect_every = max(1, int(detect_every))
             n_done = 0
@@ -966,26 +994,26 @@ class FaceSwapEngine:
                     frac = (n_done / total) if total > 0 else 0.0
                     progress_cb(
                         min(0.95, 0.03 + 0.92 * frac),
-                        f"Обработка видео: кадр {n_done}/{total or '?'} "
-                        f"({n_done / max(time.time() - t0, 1e-6):.1f} fps)",
+                        _tr("Обработка видео: кадр %s/%s (%.1f fps)",
+                        n_done, total or "?", n_done / max(time.time() - t0, 1e-6)),
                     )
             cap.release()
             writer.release()
 
             if res.cancelled:
-                res.message = "Отменено"
+                res.message = _tr("Отменено")
                 res.elapsed_s = time.time() - t0
                 return res
             if n_done == 0:
-                raise RuntimeError("Не удалось прочитать ни одного кадра видео")
+                raise RuntimeError(_tr("Не удалось прочитать ни одного кадра видео"))
             if n_swapped == 0:
                 raise RuntimeError(
-                    "В видео не найдено лиц. Проверьте видео или режим детекции."
+                    _tr("В видео не найдено лиц. Проверьте видео или режим детекции.")
                 )
 
             okmux = mux_video(silent_path, target_video, out_video, progress_cb)
             if not okmux or not os.path.isfile(out_video):
-                raise RuntimeError("Не удалось сохранить итоговое видео")
+                raise RuntimeError(_tr("Не удалось сохранить итоговое видео"))
 
             res.ok = True
             res.frames = n_done
@@ -999,13 +1027,13 @@ class FaceSwapEngine:
             if progress_cb:
                 progress_cb(1.0, res.message)
             self.log(
-                f"Видео: {os.path.basename(target_video)}; кадров {n_done}; "
-                f"{res.elapsed_s:.1f} с; {res.fps:.1f} fps; детекция каждые {detect_every}; "
-                f"{self.provider_names}"
+                _tr("Видео: %s; кадров %d; %.1f с; %.1f fps; детекция каждые %d; %s",
+                os.path.basename(target_video), n_done, res.elapsed_s, res.fps,
+                detect_every, self.provider_names)
             )
             return res
         except Exception as exc:
-            res.message = f"Ошибка: {exc}"
+            res.message = _tr("Ошибка: %s", exc)
             res.elapsed_s = time.time() - t0
             self.log(res.message)
             return res
@@ -1084,13 +1112,13 @@ def run_webcam(
             look_landmarks = bool(look_needs_landmarks(look_opts))
         else:
             look_landmarks = False
-        status("Подготовка камеры…")
+        status(_tr("Подготовка камеры…"))
         engine._prepare_det_size(det_size)
         _, faces = engine.detect_source_faces(source_path)
         if not faces:
             raise RuntimeError(
-                "На фото-источнике не найдено лицо. Загрузите другое фото "
-                "(анфас, лицо крупнее, хороший свет)."
+                _tr("На фото-источнике не найдено лицо. Загрузите другое фото "
+                    "(анфас, лицо крупнее, хороший свет).")
             )
         source_face = faces[max(0, min(int(face_index), len(faces) - 1))].face
 
@@ -1101,8 +1129,8 @@ def run_webcam(
             cap = cv2.VideoCapture(camera_index)
         if cap is None or not cap.isOpened():
             raise RuntimeError(
-                f"Камера {camera_index} не найдена или занята другим приложением. "
-                "Подключите камеру и попробуйте снова."
+                _tr("Камера %d не найдена или занята другим приложением. "
+                "Подключите камеру и попробуйте снова.", camera_index)
             )
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
@@ -1163,7 +1191,7 @@ def run_webcam(
         frames_since_detect = 0
         detect_interval = 2
         prev_out: Optional[np.ndarray] = None
-        status("Камера запущена. q или ESC — выход.")
+        status(_tr("Камера запущена. q или ESC — выход."))
 
         while True:
             if stop.is_set():
@@ -1281,12 +1309,13 @@ def run_webcam(
         res.elapsed_s = time.time() - t0
         res.fps = frames / max(res.elapsed_s, 1e-6)
         res.message = (
-            f"Камера остановлена: {frames} кадров, {res.elapsed_s:.1f} с"
-            if res.ok else "Камера не отдала ни одного кадра"
+            _tr("Камера остановлена: %d кадров, %.1f с, %.1f fps, свапов: %d",
+                frames, res.elapsed_s, res.fps, res.faces_swapped)
+            if res.ok else _tr("Камера не отдала ни одного кадра")
         )
         return res
     except Exception as exc:
-        res.message = f"Ошибка камеры: {exc}"
+        res.message = _tr("Ошибка камеры: %s", exc)
         return res
     finally:
         try:
