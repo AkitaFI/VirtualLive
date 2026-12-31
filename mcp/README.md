@@ -110,10 +110,10 @@ DSH подключает MCP-серверы через `@deepseek-ai/dsh-mcp-cli
       config:
         serverName: virtuallive          # инструменты станут mcp__virtuallive__speak и т.д.
         transport: stdio
-        command: C:\Users\user\Documents\VirtualLive\runtime\python\python.exe
+        command: C:\Users\<user>\AppData\Local\Programs\VirtualLive\runtime\python\python.exe
         args:
-          - C:\Users\user\Documents\VirtualLive\mcp\virtuallive_mcp.py
-        cwd: C:\Users\user\Documents\VirtualLive
+          - C:\Users\<user>\AppData\Local\Programs\VirtualLive\mcp\virtuallive_mcp.py
+        cwd: C:\Users\<user>\AppData\Local\Programs\VirtualLive
         env: {}
         toolCallTimeoutMs: 300000        # первая загрузка модели 6–20 с, лучше с запасом
         startupTimeoutMs: 30000
@@ -433,10 +433,10 @@ set `VL_ROOT`). Command:
       config:
         serverName: virtuallive          # tools become mcp__virtuallive__speak etc.
         transport: stdio
-        command: C:\Users\user\Documents\VirtualLive\runtime\python\python.exe
+        command: C:\Users\<user>\AppData\Local\Programs\VirtualLive\runtime\python\python.exe
         args:
-          - C:\Users\user\Documents\VirtualLive\mcp\virtuallive_mcp.py
-        cwd: C:\Users\user\Documents\VirtualLive
+          - C:\Users\<user>\AppData\Local\Programs\VirtualLive\mcp\virtuallive_mcp.py
+        cwd: C:\Users\<user>\AppData\Local\Programs\VirtualLive
         env: {}
         toolCallTimeoutMs: 300000        # first call loads the model (6-20 s)
         startupTimeoutMs: 30000
