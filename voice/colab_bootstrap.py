@@ -156,6 +156,17 @@ def unzip_pack() -> bool:
             if bad:
                 log("corrupt zip entry: %s" % bad)
                 return False
+            # zip-slip guard for the optional legacy pack: reject absolute / ..
+            root_s = str(tmpdir.resolve())
+            for info in z.infolist():
+                name = info.filename.replace("\\", "/")
+                if name.startswith("/") or ".." in name.split("/"):
+                    log("pack: unsafe path in zip: %s" % info.filename)
+                    return False
+                target = os.path.abspath(os.path.join(root_s, name))
+                if not (target == root_s or target.startswith(root_s + os.sep)):
+                    log("pack: unsafe path in zip: %s" % info.filename)
+                    return False
             z.extractall(tmpdir)
         # 1) base models: any dir holding all three SHARED_BASE files
         found_models = None
@@ -373,6 +384,7 @@ def start_server(voice_id: str) -> bool:
     env = dict(os.environ, PYTHONUNBUFFERED="1", OMP_NUM_THREADS="8")
     cmd = [
         sys.executable, "-u", str(SERVER_PY),
+        "--host", "127.0.0.1",
         "--port", str(PORT), "--voices-dir", str(VOICES), "--models-dir", str(MODELS),
         "--voice", voice_id,
         "--block", "0.5", "--context", "0.32", "--fade", "0.03",

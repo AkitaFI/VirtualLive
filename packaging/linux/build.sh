@@ -13,7 +13,7 @@
 #   bash packaging/linux/build.sh [--version 1.1.0] [--outdir dist] [--repo .] [--skip-tar] [--skip-deb]
 set -euo pipefail
 
-VERSION="1.1.1"
+VERSION="1.2.0"
 OUTDIR="dist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SKIP_TAR=0
@@ -93,7 +93,7 @@ stage_payload() {
     chmod +x "$dest/runtime/bin/rvc-client" 2>/dev/null || true
     chmod +x "$dest/scripts/"*.sh 2>/dev/null || true
     # keep checksums / docs
-    cp -f "$REPO/README_RU.md" "$REPO/README.md" "$REPO/LICENSE" "$REPO/THIRD_PARTY.md" "$REPO/CHANGELOG.md" "$dest/" 2>/dev/null || true
+    cp -f "$REPO/README_RU.md" "$REPO/README.md" "$REPO/LICENSE" "$REPO/NOTICE.md" "$REPO/PRIVACY.md" "$REPO/THIRD_PARTY.md" "$REPO/CHANGELOG.md" "$dest/" 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------
@@ -135,7 +135,8 @@ VirtualLive $VERSION — Linux ($ARCH_TAR)
   копируется в ~/.local/share/VirtualLive (данные должны быть writable).
 
 Документация: README_RU.md / README.md внутри VirtualLive/.
-Лицензия: GNU GPL-3.0 (LICENSE). Третьи стороны: THIRD_PARTY.md.
+Лицензия: GNU AGPL-3.0 (LICENSE). Третьи стороны: THIRD_PARTY.md,
+NOTICE.md (вендоренный Deep-Live-Cam, AGPL-3.0).
 EOF
     tar -C "$TMP" -czf "$OUTDIR/$NAME.tar.gz" "$NAME"
     say "Created $OUTDIR/$NAME.tar.gz ($(du -h "$OUTDIR/$NAME.tar.gz" | cut -f1))"
@@ -159,6 +160,8 @@ if [ "$SKIP_DEB" = "0" ]; then
     cp -f "$REPO/LICENSE" "$DEBROOT/usr/share/doc/virtuallive/copyright"
     cp -f "$REPO/README_RU.md" "$DEBROOT/usr/share/doc/virtuallive/README_RU.md"
     cp -f "$REPO/README.md" "$DEBROOT/usr/share/doc/virtuallive/README.md" 2>/dev/null || true
+    cp -f "$REPO/NOTICE.md" "$DEBROOT/usr/share/doc/virtuallive/NOTICE.md" 2>/dev/null || true
+    cp -f "$REPO/PRIVACY.md" "$DEBROOT/usr/share/doc/virtuallive/PRIVACY.md" 2>/dev/null || true
     cp -f "$REPO/THIRD_PARTY.md" "$DEBROOT/usr/share/doc/virtuallive/THIRD_PARTY.md" 2>/dev/null || true
 
     # /usr/bin/virtuallive: first run copies the payload into the user's home

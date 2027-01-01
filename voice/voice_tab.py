@@ -1212,10 +1212,24 @@ class VoiceTab(ctk.CTkFrame):
         if rust:
             # Lightweight Rust client: ~10 MB RAM vs ~100 MB for the Python one.
             env = dict(os.environ)
+            in_dev, out_dev = self._job["mic"], self._job["out"]
+            if sys.platform.startswith("linux"):
+                # cpal/ALSA cannot open PulseAudio/PipeWire device names such as
+                # "VirtualLive_Cable" or a USB mic name: map them to the ALSA
+                # "pulse" PCM and route via PULSE_SINK / PULSE_SOURCE.
+                mapped_in, mapped_out, pulse_env = device_util.linux_client_device_map(
+                    in_dev, out_dev)
+                env.update(pulse_env)
+                if (mapped_in, mapped_out) != (in_dev, out_dev) or pulse_env:
+                    self.say("[client] Linux audio: in=%s out=%s%s" % (
+                        mapped_in, mapped_out,
+                        (" (" + ", ".join("%s=%s" % kv for kv in sorted(pulse_env.items())) + ")")
+                        if pulse_env else ""))
+                in_dev, out_dev = mapped_in, mapped_out
             env.update({
                 "RVC_URL": url,
-                "RVC_IN_DEV": self._job["mic"],
-                "RVC_OUT_DEV": self._job["out"],
+                "RVC_IN_DEV": in_dev,
+                "RVC_OUT_DEV": out_dev,
                 "RVC_TARGET_BUFFER": self._job["buf"],
                 "RVC_INPUT_PROFILE": sens,
                 "RVC_GAIN": str(vol_f),

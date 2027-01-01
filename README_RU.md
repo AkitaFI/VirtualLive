@@ -6,13 +6,15 @@
 
 VirtualLive объединяет два инструмента в одном окне: **изменение голоса RVC v2**
 (через собственную бесплатную Google Colab T4 или локальную GPU/CPU) и
-**замену лиц** на фото, видео и веб-камере (InsightFace inswapper + DLC-стиль
-блендинга). Оба движка могут работать на **одной общей Colab T4** и одном
-SSH-туннеле, а могут считаться локально — без отправки данных в облако.
+**замену лиц** на фото, видео и веб-камере на основе **настоящего пайплайна
+Deep-Live-Cam 2.2** (код вендорен и доработан для VirtualLive, AGPL-3.0;
+InsightFace inswapper + buffalo_l). Оба движка могут работать на **одной общей
+Colab T4** и одном SSH-туннеле, а могут считаться локально — без отправки
+данных в облако.
 
 > **Язык:** русский (этот файл) · English: [README.md](README.md)
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/AkitaFI/VirtualLive)](https://github.com/AkitaFI/VirtualLive/releases)
 
 ---
@@ -63,18 +65,33 @@ SSH-туннеле, а могут считаться локально — без
 - **MCP-сервер**: ИИ-ассистент может озвучивать текст и конвертировать аудио
   вашими голосами локально — см. [MCP](#mcp-ии-говорит-вашим-голосом).
 
-**Замена лиц (InsightFace inswapper_128, ONNX)**
+**Замена лиц (пайплайн Deep-Live-Cam 2.2, inswapper_128, ONNX)**
 
 - Фото, видео и веб-камера в реальном времени.
-- Внешний вид «как Deep-Live-Cam»: мягкая DLC-маска, необязательные
-  forehead- и mouth-маски (сохранить свой рот), Poisson-вклейка, прозрачность,
-  резкость, подгонка цвета (LAB), интерполяция кадров для плавности,
-  опциональное улучшение лица GFPGAN-1024.
-- Детекция и свап нескольких лиц, выбор лица-источника, точность детекции.
+- **Настоящий пайплайн обработки Deep-Live-Cam 2.2** — код вендорен и
+  доработан для VirtualLive в `faceswap/dlc/` (AGPL-3.0): детекция/распознавание/
+  лендмарки InsightFace `buffalo_l`, свап `inswapper_128`, маскирование и
+  вклейка Deep-Live-Cam, улучшение лица GFPGAN-1024, live-трекер лица и
+  видео-пайплайн в памяти через FFmpeg. Тот же пайплайн работает локально и в
+  общем сервисе Colab T4.
+- Настройки внешнего вида: мягкая DLC-маска, необязательные forehead- и
+  mouth-маски (сохранить свой рот), Poisson-вклейка, прозрачность, резкость,
+  подгонка цвета (LAB), интерполяция кадров для плавности, опциональное
+  улучшение лица GFPGAN-1024.
+- Прежний собственный «внешний вид» остался как **legacy-режимы маски**
+  («Мягкая (наша)», «Мультибэнд (наша)») — для сравнения и запасного
+  варианта; API также принимает `insightface` (классическая вклейка), но в
+  интерфейсе доступны только три режима выше.
+- Детекция и свап нескольких лиц (по умолчанию — самое крупное лицо, либо все
+  лица), выбор лица-источника, точность детекции.
 - Вывод: файлы в `faceswap/outputs`, окно предпросмотра и/или виртуальная
   камера (OBS Virtual Camera; на Linux — v4l2loopback/OBS, best-effort).
 - Два бэкенда: **общий Colab T4** (та же T4, что и голос — одна сессия на оба
   приложения) или **локально** (DirectML/CUDA/CoreML/CPU).
+- Модели (`inswapper_128.onnx`, `buffalo_l`, опционально `gfpgan-1024.onnx`)
+  **не входят в сборку**: они скачиваются в `faceswap/models` из
+  первоисточников (см. [Требования](#требования) и
+  [THIRD_PARTY.md](THIRD_PARTY.md)).
 
 **Единая оболочка и установка**
 
@@ -91,14 +108,16 @@ SSH-туннеле, а могут считаться локально — без
 - Портативный формат: приложение и все его данные живут в одной папке
   (Windows: `%LOCALAPPDATA%\Programs\VirtualLive`, macOS: `~/Applications/VirtualLive.app`,
   Linux: `~/.local/share/VirtualLive`).
+- Лицензия: **AGPL-3.0** (включает вендоренный Deep-Live-Cam 2.2 в
+  `faceswap/dlc/`); см. [NOTICE.md](NOTICE.md) и [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ---
 
 ## Как это работает
 
-![Как работает VirtualLive: ПК → VirtualLive → Google-аккаунт → Colab T4 + Google Диск → VirtualLive → VB-Audio Virtual Cable → игры, Discord, эфир](docs/architecture.jpg)
+![Как работает VirtualLive: ПК → VirtualLive → Google-аккаунт → Colab T4 → VirtualLive → VB-Audio Virtual Cable → игры, Discord, эфир](docs/architecture.jpg)
 
-> Схема: **ПК** → вход с микрофона → **VirtualLive** (захват и отправка голоса) → **Google-аккаунт** (авторизация) → **Google Colab T4** (обработка ИИ и обучение) + **Google Диск** (хранение моделей) → **VirtualLive** (приём обработанного голоса) → **VB-Audio Virtual Dynamic** (виртуальный микрофон) → игры, Discord, эфиры. Задержка: **0.5–1 сек.**
+> Схема: **ПК** → вход с микрофона → **VirtualLive** (захват и отправка голоса) → **Google-аккаунт** (авторизация) → **Google Colab T4** (обработка ИИ и обучение; скрипты, модели и голоса передаются с ПК по туннелю, Google Диск не используется) → **VirtualLive** (приём обработанного голоса) → **VB-Audio Virtual Dynamic** (виртуальный микрофон) → игры, Discord, эфиры. Задержка: **0.5–1 сек.** (Картинка старее приложения и ещё содержит «Google Диск»; VirtualLive не запрашивает доступ к Диску — см. [PRIVACY.md](PRIVACY.md).)
 
 ```
 ┌──────────────────────── VirtualLive (ваш ПК) ─────────────────────────┐
@@ -118,8 +137,11 @@ SSH-туннеле, а могут считаться локально — без
 ```
 
 - **Colab T4** — бесплатная облачная GPU Google. Нужен **свой** Google-аккаунт
-  с доступом к Colab; вход выполняется в браузере через `colab-cli`, токен
-  сохраняется только на вашем компьютере (в профиле аккаунта).
+  с доступом к Colab; вход выполняется в браузере через собственный помощник
+  VirtualLive (`voice/tools/login_helper.py`), который использует installed-app
+  OAuth-клиент `colab-cli` с loopback-redirect и запрашивает **только три
+  разрешения Colab**. Токен сохраняется только на вашем компьютере (в профиле
+  аккаунта).
 - **Локально** — те же ONNX-модели считаются на вашем ПК. Голос — через
   локальный сервер (порт 8767), лица — локальным движком. Для голоса на
   Windows используется `onnxruntime-directml` (любая DX12-видеокарта), на
@@ -153,8 +175,8 @@ SSH-туннеле, а могут считаться локально — без
 
 | Что | Где | Размер |
 |---|---|---|
-| Базовые модели голоса (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | релиз `v1.1.1`, `vl-base-models.zip` | ~262 МБ |
-| Демо-голос «Amelia» (RVC v2, 48 кГц, TITAN Medium, 216 эпох) | релиз `v1.1.1`, `voice-demo.zip` | ~127 МБ |
+| Базовые модели голоса (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | релиз `v1.2.0`, `vl-base-models.zip` | ~262 МБ |
+| Демо-голос «Amelia» (RVC v2, 48 кГц, TITAN Medium, 216 эпох) | релиз `v1.2.0`, `voice-demo.zip` | ~127 МБ |
 | Модели замены лиц: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (опц.) | HuggingFace / GitHub InsightFace (ссылки в приложении) | ~554 + ~289 + ~366 МБ |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (официальный сайт) | ~1,3 МБ |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (официальный сайт) | ~100 КБ |
@@ -167,7 +189,7 @@ SSH-туннеле, а могут считаться локально — без
 
 ### Windows
 
-1. Скачайте **`VirtualLive-Setup-1.1.1.exe`** и запустите.
+1. Скачайте **`VirtualLive-Setup-1.2.0.exe`** и запустите.
 2. Установщик поставит приложение в `%LOCALAPPDATA%\Programs\VirtualLive`
    (права администратора для самого приложения не нужны; можно выбрать другую
    папку).
@@ -194,14 +216,14 @@ SSH-туннеле, а могут считаться локально — без
 > «Драйверы» → «Установить VB-Cable» (тот же официальный пакет).
 
 **Тихая установка (для автоматизации):**
-`VirtualLive-Setup-1.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
+`VirtualLive-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
 Без задачи `vbcable` драйвер не трогается; с ней — устанавливается, если его
 ещё нет.
 
 ### macOS
 
-1. Скачайте **`VirtualLive-1.1.1-macos-arm64.dmg`** (Apple Silicon) или
-   **`VirtualLive-1.1.1-macos-x64.dmg`** (Intel Mac).
+1. Скачайте **`VirtualLive-1.2.0-macos-arm64.dmg`** (Apple Silicon) или
+   **`VirtualLive-1.2.0-macos-x64.dmg`** (Intel Mac).
 2. Откройте `.dmg` и запустите **«Установить VirtualLive.command»**
    (или перетащите `VirtualLive.app` в `~/Applications`).
    Скрипт скопирует приложение в `~/Applications/VirtualLive.app`, создаст
@@ -215,7 +237,7 @@ SSH-туннеле, а могут считаться локально — без
    установщик от администратора (нужен пароль). BlackHole не входит в сборку.
    После установки выберите **BlackHole 2ch** как устройство вывода голоса в
    VirtualLive и как микрофон — в игре/Discord.
-5. Если нужен только `.zip` — `VirtualLive-1.1.1-macos-<arch>.zip` содержит
+5. Если нужен только `.zip` — `VirtualLive-1.2.0-macos-<arch>.zip` содержит
    `VirtualLive.app` и те же `Установить VirtualLive.command`.
 
 > Сборки macOS подписаны только ad-hoc (`codesign --sign -`) и не нотаризованы.
@@ -223,11 +245,11 @@ SSH-туннеле, а могут считаться локально — без
 
 ### Linux
 
-Основной формат — **`VirtualLive-1.1.1-linux-x64.tar.gz`**:
+Основной формат — **`VirtualLive-1.2.0-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.1.1-linux-x64.tar.gz
-cd VirtualLive-1.1.1-linux-x64
+tar -xzf VirtualLive-1.2.0-linux-x64.tar.gz
+cd VirtualLive-1.2.0-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -242,10 +264,10 @@ cd VirtualLive-1.1.1-linux-x64
 
 Опции: `--no-cable`, `--no-launch`, `--dir DIR`. Root-права не нужны.
 
-**Бонус — `.deb`** (`VirtualLive-1.1.1-linux-amd64.deb`):
+**Бонус — `.deb`** (`VirtualLive-1.2.0-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.1.1-linux-amd64.deb
+sudo apt install ./VirtualLive-1.2.0-linux-amd64.deb
 virtuallive
 ```
 
@@ -289,9 +311,16 @@ OBS Studio (OBS Virtual Camera) или `v4l2loopback` (best-effort).
    свой голос из `.zip`/папки или по прямой ссылке. Голоса можно
    импортировать, удалять и обучать новые (см. ниже).
 4. **Colab-аккаунты.** «Войти через Google…» — откроется браузер, войдите
-   **своим** Google-аккаунтом (нужен доступ к Colab). Можно добавить
-   несколько аккаунтов: приложение переключается между ними, если на одном
-   нет свободной T4. Аккаунты не входят в сборку.
+   **своим** Google-аккаунтом (нужен доступ к Colab). Запрос идёт **только на
+   Colab** — `colaboratory`, `userinfo.email` и `openid`; без Google Диска,
+   профиля и cloud-platform. Можно добавить несколько аккаунтов: приложение
+   переключается между ними, если на одном нет свободной T4. В шаге 5 есть
+   блок **«Проверка разрешений Google (только чтение)»**: он показывает три
+   запрашиваемых разрешения и фактические разрешения выбранного аккаунта из
+   токена, помечая старые (Диск/профиль/cloud-platform). Для такого аккаунта
+   нажмите **«Переподключить Google (только Colab)»** — старый доступ будет
+   отозван, затем вход запросит только три разрешения Colab. Аккаунты не входят
+   в сборку.
 5. **О программе.** Версия, ссылка на GitHub, лицензия, папки приложения.
 
 После установки моделей и входа в Colab можно переходить на вкладку «Голос»
@@ -344,11 +373,16 @@ NVIDIA также может использоваться CUDA, на macOS — C
    - **Камера** → «Найти камеры», выберите камеру → «Запустить камеру».
 4. **Где считать:** «Colab T4» (общий с голосом: одна T4 и один туннель на оба
    приложения) или «Локально» (данные никуда не уходят).
-5. **Настройки внешнего вида (как Deep-Live-Cam):** мягкая DLC-маска,
-   forehead-маска, «Сохранять свой рот» (mouth-маска), Poisson-вклейка,
-   прозрачность, резкость, подгонка цвета (LAB), интерполяция кадров
-   (плавность), «Улучшение лица» (GFPGAN-1024, на Colab быстрее).
-6. Результаты сохраняются в `faceswap/outputs` (кнопка «Открыть папку с
+5. **Настройки внешнего вида (как Deep-Live-Cam)** — вендоренный пайплайн DLC
+   2.2: режим маски («DLC (мягкий овал)» по умолчанию — вклейка из
+   вендоренного DLC; legacy-режимы «Мягкая (наша)» и «Мультибэнд (наша)»
+   тоже доступны как запасные), маска лба, «Сохранять свой рот» (mouth-маска),
+   Poisson-вклейка, прозрачность, резкость, подгонка цвета (LAB), интерполяция
+   кадров (плавность), «Улучшение лица» (GFPGAN-1024, на Colab быстрее).
+6. **Целевые лица:** по умолчанию заменяется самое крупное найденное лицо;
+   включите «все лица», чтобы заменить каждое найденное лицо. Интерфейса
+   face mapping (сопоставления разных лиц разным людям) нет.
+7. Результаты сохраняются в `faceswap/outputs` (кнопка «Открыть папку с
    результатом»). Для live-режима можно включить виртуальную камеру — тогда
    игра/стрим увидят результат как веб-камеру (нужен OBS Virtual Camera).
 
@@ -385,6 +419,31 @@ NVIDIA также может использоваться CUDA, на macOS — C
   профиля аккаунта (`keyring_pass.cfg`). Это осознанный компромисс ради
   простоты и работы без системного хранилища секретов; не передавайте папку
   `voice/accounts` другим людям (подробнее — [SECURITY.md](SECURITY.md)).
+- **Разрешения Google: только Colab.** Вход запрашивает ровно
+  `https://www.googleapis.com/auth/colaboratory`,
+  `https://www.googleapis.com/auth/userinfo.email` и `openid`. Google Диск
+  (`drive.file` и любые другие разрешения Диска), `userinfo.profile` и
+  `cloud-platform` **не запрашиваются** и не используются: скрипты, модели и
+  голоса передаются с ПК по SSH-туннелю Colab, а `colab drivemount`/автоматизация
+  Диска никогда не вызываются. OAuth-клиент (client ID/secret) и installed-app
+  flow — собственные у `colab-cli` (`colab_cli/oauth_config.json`); VirtualLive
+  лишь сужает список разрешений и использует loopback-redirect
+  (`http://localhost:<port>/`) с PKCE и `prompt=consent` (без
+  `include_granted_scopes`). Подробнее: [PRIVACY.md](PRIVACY.md) → «Google
+  permissions (Colab only)».
+- **Существующим аккаунтам нужно один раз переподключиться, чтобы убрать старый
+  доступ к Диску.** Токены прежних версий VirtualLive (и любого прежнего входа
+  через `colab-cli`) содержат `drive.file`, а также profile/cloud. Сокращение
+  списка в приложении не меняет уже выданный Google доступ, поэтому вкладка
+  «Установка» показывает сохранённые разрешения каждого аккаунта и предупреждает
+  о старых (Диск/legacy). Нажмите **«Переподключить Google (только Colab)»** для
+  такого аккаунта: VirtualLive сначала отзывает старый доступ в Google
+  (`oauth2.googleapis.com/revoke`), затем запрашивает только три разрешения
+  Colab (если отзыв не удался, ничего не меняется и старый токен продолжает
+  работать). Если токен уже содержит только разрешения Colab, отзыв
+  пропускается, чтобы не инвалидировать рабочий токен (новый вход просто
+  заменит его). Можно также отозвать доступ вручную на
+  <https://myaccount.google.com/permissions> и войти заново.
 - **Автопереподключение (watchdog).** Colab останавливает T4 после простоя
   (обычно 10–30 минут) или при исчерпании лимита. Пока голос запущен,
   приложение каждые **~15 секунд** проверяет `/health` сервера и состояние
@@ -431,11 +490,23 @@ NVIDIA также может использоваться CUDA, на macOS — C
 - OAuth-токены Google хранятся локально в plaintext-keyring **без шифрования**.
   Защитите учётную запись/компьютер; при утечке отзовите доступ в
   [настройках Google-аккаунта](https://myaccount.google.com/permissions).
+  VirtualLive запрашивает **только доступ к Google Colab** (`colaboratory`,
+  `userinfo.email`, `openid`) — без Диска, профиля и cloud-platform. Старые
+  токены с доступом к Диску помечаются во вкладке «Установка», где
+  «Переподключить Google (только Colab)» отзывает старый доступ и повторно
+  авторизует с сокращённым набором разрешений. См. [PRIVACY.md](PRIVACY.md) →
+  «Google permissions (Colab only)».
 - Приложение ходит в сеть только туда, куда нужно: Google Colab / Google
   OAuth, GitHub Releases (модели/голоса), HuggingFace и GitHub InsightFace
   (модели лиц), vb-audio.com / existential.audio (драйверы), PyPI — только на
   этапе сборки runtime.
 - Локальный режим не отправляет аудио/видео в облако (кроме загрузки моделей).
+- Вендоренный код Deep-Live-Cam в `faceswap/dlc/` **не добавляет телеметрии и
+  аналитики**. Его единственное сетевое обращение — upstream-загрузчик моделей,
+  который скачивает модель с HuggingFace, только если её нет локально (обычно
+  модели ставит вкладка «Установка» / Colab-bootstrap). Встроенная в DLC
+  NSFW-проверка в VirtualLive не используется.
+- Подробности: [PRIVACY.md](PRIVACY.md) и [SECURITY.md](SECURITY.md).
 - Нашли уязвимость? См. [SECURITY.md](SECURITY.md).
 
 ---
@@ -463,9 +534,13 @@ NVIDIA также может использоваться CUDA, на macOS — C
   Используя их, вы обязаны соблюдать их лицензию. VirtualLive не
   перераспространяет эти модели: приложение скачивает их с первоисточников по
   вашему действию.
-- **Deep-Live-Cam (DLC)** — проект под **AGPL-3.0**. VirtualLive **не включает**
-  его код: «внешний вид как DLC» — это самостоятельная реализация похожих
-  алгоритмов (маски, блендинг, интерполяция). См. [THIRD_PARTY.md](THIRD_PARTY.md).
+- **Deep-Live-Cam (DLC)** — проект под **AGPL-3.0**, его **модули обработки
+  вендорены** в `faceswap/dlc/` (доработаны для VirtualLive; DLC 2.2, коммит
+  `70f36094eed3e32117eefe770290be22a226e3c6`). Поэтому **совокупная работа
+  распространяется под AGPL-3.0** начиная с версии, впервые включающей код
+  DLC; прежние DLC-хелперы в `faceswap/dlc_look.py` — собственная реализация
+  VirtualLive, они остались как режимы маски. См. [THIRD_PARTY.md](THIRD_PARTY.md),
+  [NOTICE.md](NOTICE.md) и [faceswap/dlc/README.md](faceswap/dlc/README.md).
 - **Виртуальная веб-камера** (`pyvirtualcam`, **GPL-2.0**) — опциональный
   компонент; на Windows требуется установленный OBS Studio (OBS Virtual
   Camera), на Linux — OBS или v4l2loopback (best-effort), на macOS — OBS.
@@ -495,7 +570,7 @@ cd VirtualLive
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip-зависимости + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.1.1.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.2.0.exe
 ```
 
 `stage-runtime.ps1` ставит зависимости в таком порядке:
@@ -513,14 +588,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.1.1 --outdir dist
+bash packaging/linux/build.sh --version 1.2.0 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.1.1 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.2.0 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` собирает Windows, Linux и macOS
@@ -611,9 +686,20 @@ pipewire pipewire-pulse wireplumber`). Проверьте: `pactl list short sin
 
 ## Лицензия и третьи стороны
 
-- **VirtualLive** — **GNU General Public License v3.0** ([LICENSE](LICENSE)).
-  Вы можете использовать, изучать, изменять и распространять проект на
-  условиях GPL-3.0; производные работы должны оставаться под GPL-3.0.
+- **VirtualLive** — **GNU Affero General Public License v3.0 (AGPL-3.0)**
+  ([LICENSE](LICENSE)); см. [NOTICE.md](NOTICE.md). До версии **v1.1.1**
+  включительно проект публиковался под GPL-3.0; начиная с **v1.2.0** —
+  версии, впервые включающей вендоренный код Deep-Live-Cam, — **совокупная
+  работа распространяется под AGPL-3.0**. Вы можете использовать, изучать, изменять и
+  распространять её на условиях AGPL-3.0; производные работы и изменённые
+  версии, доступные по сети, должны оставаться под AGPL-3.0 и предоставлять
+  пользователям исходный код.
+- **Вендоренный Deep-Live-Cam 2.2** в `faceswap/dlc/` — изменённый upstream-код
+  под AGPL-3.0 (Copyright © hacksider и участники Deep-Live-Cam); текст
+  лицензии upstream лежит в [faceswap/dlc/LICENSE](faceswap/dlc/LICENSE), все
+  изменения VirtualLive перечислены в
+  [faceswap/dlc/README.md](faceswap/dlc/README.md). Репозиторий остаётся
+  публичным, полный соответствующий исходный код доступен.
 - Сторонние компоненты, их лицензии и ссылки — в
   [THIRD_PARTY.md](THIRD_PARTY.md). Кратко:
   - InsightFace (код — MIT; **модели — только некоммерческие исследования**);
@@ -622,7 +708,9 @@ pipewire pipewire-pulse wireplumber`). Проверьте: `pactl list short sin
   - ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy/SciPy (BSD),
     CustomTkinter (MIT/CC0), Pillow (MIT-CMU), pyvirtualcam (**GPL-2.0**),
     sounddevice/soundfile (MIT/BSD), google-colab-cli (Apache-2.0);
-  - **Deep-Live-Cam (AGPL-3.0)** — только идейный ориентир, код не включён;
+  - **Deep-Live-Cam 2.2 (AGPL-3.0)** — вендоренные модули обработки
+    (`faceswap/dlc/`), изменены; legacy-режимы маски — в `faceswap/dlc_look.py`
+    (собственная реализация);
   - **VB-Cable** (donationware, не входит), **BlackHole** (GPL-3.0, не входит),
     **PipeWire/PulseAudio** (MIT/LGPL, системные).
 - Модели `contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`, `inswapper_128.onnx`,
@@ -636,6 +724,7 @@ pipewire pipewire-pulse wireplumber`). Проверьте: `pactl list short sin
 **Ссылки:** [Релизы](https://github.com/AkitaFI/VirtualLive/releases) ·
 [Issues](https://github.com/AkitaFI/VirtualLive/issues) ·
 [English README](README.md) · [Третьи стороны](THIRD_PARTY.md) ·
+[Лицензия (AGPL-3.0)](NOTICE.md) · [Приватность](PRIVACY.md) ·
 [Безопасность](SECURITY.md) · [Участие](CONTRIBUTING.md) ·
 [Изменения](CHANGELOG.md)
 

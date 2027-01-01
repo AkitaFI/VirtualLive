@@ -14,7 +14,7 @@
 ; no reboot is offered.
 
 #define MyAppName "VirtualLive"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "VirtualLive contributors"
 #define MyAppURL "https://github.com/AkitaFI/VirtualLive"
 #define MyAppExeName "VirtualLive.exe"
@@ -39,7 +39,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.1.1.0
+VersionInfoVersion=1.2.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
@@ -147,6 +147,8 @@ Name: "{app}\logs"; Permissions: users-modify
 Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "*.log,*.pyc,*.pyo,__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; --- top-level docs / licenses ---
 Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README_RU.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion

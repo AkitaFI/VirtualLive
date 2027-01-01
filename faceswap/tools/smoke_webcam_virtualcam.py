@@ -132,13 +132,22 @@ def main() -> int:
     stop = threading.Event()
     result_holder: dict = {}
     readback = {"frames": 0, "means": [], "changing": 0, "error": ""}
+    stream_timer = {"armed": False}
+
+    def on_frame(frame, fps):
+        frames_out.append(frame.copy())
+        # Start the 16 s streaming window on the first produced frame: model
+        # loading (5–30 s depending on GPU cache/disk) must not eat the window.
+        if not stream_timer["armed"]:
+            stream_timer["armed"] = True
+            threading.Timer(16.0, stop.set).start()
 
     def pipe() -> None:
         try:
             result_holder["res"] = run_webcam(
                 engine, src, camera_index=0, det_size=320,
                 output_mode="obs", show_window=False,
-                stop_event=stop, frame_cb=lambda f, fps: frames_out.append(f.copy()),
+                stop_event=stop, frame_cb=on_frame,
                 virtual_fps=30, mirror=False,
             )
         except Exception as exc:  # pragma: no cover
@@ -157,7 +166,7 @@ def main() -> int:
         import subprocess
         import imageio_ffmpeg
 
-        t_wait = time.time() + 25.0
+        t_wait = time.time() + 50.0
         while time.time() < t_wait and not frames_out and not stop.is_set():
             time.sleep(0.15)
         if not frames_out:
@@ -195,9 +204,8 @@ def main() -> int:
     th_pipe.start()
     time.sleep(1.0)
     th_read.start()
-    threading.Timer(16.0, stop.set).start()
     try:
-        th_pipe.join(timeout=25.0)
+        th_pipe.join(timeout=90.0)
     finally:
         webcam_live._open_capture = orig_open
         stop.set()

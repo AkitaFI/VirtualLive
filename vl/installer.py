@@ -157,7 +157,17 @@ def install_base_models(progress: ProgressCb = None, log: LogCb = None,
 def _extract_buffalo(zip_path: str, dest_dir: str) -> dict:
     """Extract buffalo_l.zip so det_10g.onnx / w600k_r50.onnx land in dest_dir."""
     os.makedirs(dest_dir, exist_ok=True)
+    # Reject path traversal / absolute members before extracting (defense in
+    # depth: the catalog pins a SHA-256, but the helper must be safe on its own).
     with __import__("zipfile").ZipFile(zip_path) as zf:
+        root = os.path.abspath(dest_dir)
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise ValueError("unsafe path in buffalo_l.zip: %s" % info.filename)
+            target = os.path.abspath(os.path.join(root, name))
+            if not (target == root or target.startswith(root + os.sep)):
+                raise ValueError("unsafe path in buffalo_l.zip: %s" % info.filename)
         zf.extractall(dest_dir)
     if not os.path.isfile(os.path.join(dest_dir, "det_10g.onnx")):
         for name in os.listdir(dest_dir):

@@ -33,7 +33,7 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSHumanReadableCopyright</key>
-    <string>VirtualLive contributors — GNU GPL v3.0. Third-party components: see THIRD_PARTY.md.</string>
+    <string>VirtualLive contributors — GNU AGPL v3.0 (includes vendored Deep-Live-Cam 2.2; see NOTICE.md). Third-party components: see THIRD_PARTY.md.</string>
     <key>CFBundleDocumentTypes</key>
     <array/>
     <!-- Camera / microphone permission prompts (macOS TCC) -->

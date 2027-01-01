@@ -389,6 +389,25 @@ def run_webcam(
         except Exception as exc:
             status(f"DLC-режим недоступен: {exc}")
             look_opts = None
+
+    # Real Deep-Live-Cam live pipeline (default "DLC" mask mode).
+    dlc_bridge = None
+    dlc_async = None
+    dlc_use = False
+    if look_opts is not None:
+        try:
+            import dlc_bridge as _dlc_bridge
+            dlc_use = bool(_dlc_bridge.is_dlc_look(look_opts))
+        except Exception:
+            dlc_use = False
+    # A brand-new live session has no previous frame: reset DLC's temporal
+    # interpolation cache (run_webcam's DLC post_process handles it after that).
+    try:
+        import dlc_bridge as _dlc_bridge_reset
+        _dlc_bridge_reset.reset_live_state()
+    except Exception:
+        pass
+
     try:
         status(_wtr("Подготовка камеры…"))
         engine._prepare_det_size(det_size)
@@ -399,10 +418,31 @@ def run_webcam(
                 "(анфас, лицо крупнее, хороший свет)."
             )
         source_face = faces[max(0, min(int(face_index), len(faces) - 1))].face
+        if dlc_use:
+            try:
+                dlc_bridge = engine._dlc_bridge()
+                dlc_bridge.configure(
+                    providers=engine.providers,
+                    models_dir=engine._resolve_models_dir(),
+                    det_size=det_size, log=engine.log,
+                )
+                dlc_bridge.share_resources(engine._app, engine._swapper)
+                dlc_bridge.reset_live_state()
+                if enhancer or look_landmarks:
+                    dlc_bridge.ensure_landmarks_model(engine._app)
+                if swap_async:
+                    engine.swapper  # make sure the model is loaded first
+                    dlc_async = dlc_bridge.create_async_swapper()
+            except Exception as exc:
+                status(_wtr("DLC live: недоступен (%s); legacy-режим", exc))
+                dlc_use = False
+                dlc_bridge = None
+                dlc_async = None
         if enhancer:
             try:
                 engine.use_enhancer = True
-                engine._enhance(np.zeros((8, 8, 3), np.uint8), [])
+                if not dlc_use:
+                    engine._enhance(np.zeros((8, 8, 3), np.uint8), [])
             except Exception:
                 pass
 
@@ -424,6 +464,14 @@ def run_webcam(
         tracker.reset()
 
         def detect_one(frame_bgr):
+            if dlc_use and dlc_bridge is not None:
+                try:
+                    faces = dlc_bridge.detect_live(
+                        frame_bgr, which=which, landmarks=bool(look_landmarks)
+                    )
+                    return faces[0] if faces else None
+                except Exception:
+                    pass
             dets = engine._pick_faces(engine._detect_faces_only(frame_bgr), which)
             return dets[0] if dets else None
 
@@ -468,7 +516,7 @@ def run_webcam(
                     pass
 
         worker_thread = None
-        if swap_async:
+        if swap_async and dlc_async is None:
             worker_thread = threading.Thread(target=worker, name="faceswap-webcam-worker", daemon=True)
             worker_thread.start()
 
@@ -478,7 +526,13 @@ def run_webcam(
             lf = Face(bbox=tracked.bbox, kps=tracked.kps,
                       det_score=float(getattr(tracked, "det_score", 0.0)))
             if look_landmarks:
-                engine._ensure_look_landmarks(frame_bgr, [lf], look_opts)
+                if dlc_use and dlc_bridge is not None:
+                    try:
+                        dlc_bridge.ensure_landmarks(frame_bgr, [lf])
+                    except Exception:
+                        pass
+                else:
+                    engine._ensure_look_landmarks(frame_bgr, [lf], look_opts)
             return lf
 
         # --- main loop ---
@@ -502,8 +556,52 @@ def run_webcam(
             out = frame
             swapped = False
             if face is not None:
-                if look_opts is not None:
-                    # DLC-look path: swap (sync) or paste the cached async
+                if dlc_use and dlc_bridge is not None:
+                    # Real Deep-Live-Cam live path: AsyncLiveSwapper (or sync
+                    # swap_face) for swap + paste-back, then DLC sharpening /
+                    # temporal interpolation and optional GFPGAN.
+                    lf = None
+                    try:
+                        lf = look_face(frame, face)
+                    except Exception:
+                        lf = None
+                    if lf is not None:
+                        ts = time.perf_counter()
+                        try:
+                            if dlc_async is not None:
+                                out, swapped_now = dlc_bridge.async_live_swap(
+                                    source_face, lf, frame, dlc_async
+                                )
+                            else:
+                                out, swapped_now = dlc_bridge.live_swap(
+                                    source_face, lf, frame
+                                )
+                            if swapped_now:
+                                swapped = True
+                                with lock:
+                                    state["swaps"] += 1
+                                    state["swap_ms"] = (
+                                        0.8 * state["swap_ms"]
+                                        + 0.2 * (time.perf_counter() - ts) * 1000.0
+                                    )
+                            if (float(getattr(look_opts, "sharpness", 0.0) or 0.0) > 0.0
+                                    or bool(getattr(look_opts, "interpolation", False))):
+                                out = dlc_bridge.post_process(out, [lf])
+                            if enhancer:
+                                out = dlc_bridge.enhance_live(out, [lf])
+                        except Exception:
+                            out = frame
+                    else:
+                        # No usable face this frame: drop stale async result
+                        # and reset DLC temporal interpolation state.
+                        try:
+                            if dlc_async is not None:
+                                dlc_async.clear()
+                            dlc_bridge.reset_live_state()
+                        except Exception:
+                            pass
+                elif look_opts is not None:
+                    # Legacy DLC-look path: swap (sync) or paste the cached async
                     # result with the current frame's alignment, then apply
                     # the look (mask, mouth, Poisson, opacity, sharpness...).
                     lf = None
@@ -572,7 +670,9 @@ def run_webcam(
                         swapped = True
                     except Exception:
                         out = frame
-                if enhancer and not (look_opts is not None and getattr(look_opts, "enhance", False)):
+                if enhancer and not dlc_use and not (
+                    look_opts is not None and getattr(look_opts, "enhance", False)
+                ):
                     try:
                         out = engine._enhance(out, [face])
                     except Exception:
@@ -580,7 +680,7 @@ def run_webcam(
 
             # DLC-style temporal interpolation (after swap/post-processing,
             # before the FPS overlay so the overlay stays sharp).
-            if look_opts is not None:
+            if look_opts is not None and not dlc_use:
                 try:
                     from dlc_look import temporal_blend
                     if look_opts.interpolation and swapped:
@@ -632,6 +732,12 @@ def run_webcam(
         worker_stop.set()
         if worker_thread is not None:
             worker_thread.join(timeout=2.0)
+        if dlc_async is not None:
+            try:
+                dlc_async.close()
+            except Exception:
+                pass
+            dlc_async = None
         res.ok = frames > 0
         res.frames = frames
         res.elapsed_s = time.time() - t0
@@ -659,6 +765,11 @@ def run_webcam(
         res.error = str(exc)
         return res
     finally:
+        try:
+            if dlc_async is not None:
+                dlc_async.close()
+        except Exception:
+            pass
         try:
             if cap is not None:
                 cap.release()

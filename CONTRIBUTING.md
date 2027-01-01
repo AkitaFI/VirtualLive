@@ -1,8 +1,11 @@
 # Contributing to VirtualLive
 
-Thanks for your interest! VirtualLive is a GPL-3.0 project: voice conversion
-(RVC v2), face swap (InsightFace), a shared Colab T4 runtime, installers for
-Windows/macOS/Linux and a unified UI.
+Thanks for your interest! VirtualLive is an **AGPL-3.0** project (it includes
+vendored Deep-Live-Cam 2.2 code under `faceswap/dlc/`; older releases up to
+v1.1.1 were GPL-3.0; from v1.2.0 the combined work is AGPL-3.0 — see
+[NOTICE.md](NOTICE.md)): voice conversion (RVC v2),
+face swap (InsightFace + Deep-Live-Cam pipeline), a shared Colab T4 runtime,
+installers for Windows/macOS/Linux and a unified UI.
 
 ## Ground rules
 
@@ -12,13 +15,27 @@ Windows/macOS/Linux and a unified UI.
   emails or personal paths.
 - **No secrets or private data in git.** See [SECURITY.md](SECURITY.md) and
   `.gitignore`. Never commit `voice/accounts/`, `voice/voices/*`,
-  `faceswap/models/`, `faceswap/samples/`, `faceswap/outputs/`, `cloud-pack/`,
-  `runtime/`, `cache/`, `logs/`, archives or personal data.
+  `faceswap/models/`, `faceswap/samples/`, `faceswap/outputs/`,
+  `faceswap/dlc_bundle.zip`, `cloud-pack/`, `runtime/`, `cache/`, `logs/`,
+  archives or personal data.
 - **Licensing.** By contributing you agree that your contribution is licensed
-  under GPL-3.0 (the project license). Do not copy code/assets from
-  AGPL-3.0 projects (e.g. Deep-Live-Cam) or from non-commercial model
-  packages. Algorithms may be reimplemented independently; keep references
-  honest (see [THIRD_PARTY.md](THIRD_PARTY.md)).
+  under **AGPL-3.0** (the project license; your contribution may also be
+  distributed under GPL-3.0 for the older GPL releases). Do not add code or
+  assets that are incompatible with AGPL-3.0 (e.g. proprietary or
+  non-commercial-only code, GPL-2.0-only code without compatibility review,
+  or any code whose license forbids AGPL redistribution). For new third-party
+  components or models, update [THIRD_PARTY.md](THIRD_PARTY.md) and record
+  origin, license and attribution.
+- **Vendored Deep-Live-Cam (`faceswap/dlc/`).** Treat it as upstream code:
+  keep `faceswap/dlc/LICENSE` and upstream copyright/attribution intact, record
+  the upstream commit, and list every local change in
+  `faceswap/dlc/README.md` (AGPL-3.0 §5 requires marking modified files).
+  Prefer minimal, documented patches so upstream fixes can be backported.
+  Do **not** reimplement or copy additional upstream DLC files (UI, CLI,
+  models, tests) without updating the licensing/docs and consulting
+  maintainers. Independent implementations of similar algorithms remain
+  welcome in VirtualLive's own files (e.g. `faceswap/dlc_look.py` legacy mask
+  modes) as long as they are authored from scratch, not copied from AGPL code.
 - **Language.** The UI is Russian-first; docs exist in Russian
   (`README_RU.md`) and English (`README.md`). Code comments/docstrings may be
   Russian or English. Keep user-facing strings consistent with the existing
@@ -91,8 +108,8 @@ Packaging changes should be verified with:
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1 -SkipRvcClient    # if runtime already staged
 pwsh -File packaging\windows\build.ps1 -Clean                     # Windows installer
-bash packaging/linux/build.sh --version 1.1.1 --outdir dist       # Linux
-bash packaging/macos/build.sh --version 1.1.1 --outdir dist       # macOS
+bash packaging/linux/build.sh --version 1.2.0 --outdir dist       # Linux
+bash packaging/macos/build.sh --version 1.2.0 --outdir dist       # macOS
 ```
 
 If your change touches requirements, re-verify at least the import self-check

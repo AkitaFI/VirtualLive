@@ -48,6 +48,101 @@ def _font(size: int = 12, weight: str = "normal", mono: bool = False) -> ctk.CTk
     return ctk.CTkFont(family=theme.MONO_FONT if mono else FONT, size=size, weight=weight)
 
 
+def _hidden_kwargs() -> dict:
+    """subprocess kwargs that create the child without a visible console (Windows)."""
+    kw: dict = {}
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            kw["creationflags"] = flags
+        try:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE
+            kw["startupinfo"] = si
+        except Exception:  # noqa: BLE001
+            pass
+    return kw
+
+
+# --- Google permissions (Colab only) section: Russian literals -> English ----
+# Registered in the shared i18n table so ``i18n.tr`` / ``i18n.trf`` (the same
+# pattern used by the Voice/Face-swap tabs) work for this section and are picked
+# up by retranslation.  English is the default language of the app.
+_OAUTH_RU_EN = {
+    "Проверка разрешений Google (только чтение)": "Google permissions check (read-only)",
+    "Запрашиваем у Google (только Colab): %s — без Google Диска, профиля и cloud-platform.":
+        "Requested from Google (Colab only): %s — no Google Drive, profile or cloud-platform.",
+    "Выдано: —": "Granted: —",
+    "Выдано: — (старый доступ отозван)": "Granted: — (old grant revoked)",
+    "Выдано: вход не выполнен": "Granted: not signed in",
+    "Выдано: неизвестно": "Granted: unknown",
+    "Выдано: неизвестно (проверка недоступна)": "Granted: unknown (inspection unavailable)",
+    "Выдано: неизвестно (в токене нет списка разрешений)":
+        "Granted: unknown (the token has no scope list)",
+    "неизвестно (в токене нет списка разрешений)": "unknown (the token has no scope list)",
+    "Выдано аккаунту №%d (%s): %s": "Granted to account #%d (%s): %s",
+    "Нет добавленных аккаунтов": "No accounts added",
+    "Проверка разрешений…": "Checking permissions…",
+    "ожидает входа": "awaiting sign-in",
+    "выдано: %s": "granted: %s",
+    "не выполнен вход": "not signed in",
+    "Переподключение не завершено — время ожидания истекло.":
+        "Reconnect did not finish — the wait timed out.",
+    "Статус не получен — нажмите «Обновить разрешения».":
+        "Status not received — click “Refresh permissions”.",
+    "Проверка разрешений недоступна: %r": "Permission inspection unavailable: %r",
+    "Вход не выполнен — нажмите «Войти через Google…».":
+        "Not signed in — click “Sign in with Google…”.",
+    "⚠ Список разрешений неизвестен — войдите снова.":
+        "⚠ Scope list unknown — sign in again.",
+    "⚠ Старый доступ отозван, вход не завершён — нажмите «Переподключить Google (только Colab)».":
+        "⚠ Old grant revoked, sign-in not finished — click “Reconnect Google (Colab only)”.",
+    "✓ Только Colab — лишних разрешений нет":
+        "✓ Colab only — no extra permissions",
+    "⚠ Старые разрешения: %s — войдите снова, чтобы их отозвать.":
+        "⚠ Legacy permissions: %s — sign in again to drop them.",
+    "⚠ Другие лишние разрешения: %s — войдите снова, чтобы их отозвать.":
+        "⚠ Other extra permissions: %s — sign in again to drop them.",
+    "⚠ Нет обязательных разрешений: %s": "⚠ Missing required scopes: %s",
+    "⚠ Разрешения отличаются от Colab-only — войдите снова.":
+        "⚠ Permissions differ from Colab-only — sign in again.",
+    "Существующие аккаунты (от прежних версий или входа через colab-cli) хранят старые разрешения, включая Google Диск. Сокращение списка в приложении не меняет уже выданный Google доступ — нажмите «Переподключить Google (только Colab)»: старый доступ будет отозван, затем вход запросит только три разрешения Colab. Вручную: myaccount.google.com/permissions.":
+        "Existing accounts (from earlier versions or colab-cli login) still hold old permissions, "
+        "including Google Drive. Saving a shorter list in the app does not change what Google "
+        "already granted — click “Reconnect Google (Colab only)”: the old grant is revoked, then "
+        "sign-in asks only for the three Colab scopes. Manual revoke: myaccount.google.com/permissions.",
+    "Переподключить Google (только Colab)": "Reconnect Google (Colab only)",
+    "↻ Обновить разрешения": "↻ Refresh permissions",
+    "Сначала добавьте Google-аккаунт.": "Add a Google account first.",
+    "Переподключение Google (только Colab): аккаунт №%d":
+        "Reconnecting Google (Colab only): account #%d",
+    "Переподключение аккаунта №%d — откроется браузер…":
+        "Reconnecting account #%d — a browser tab will open…",
+    "Не найден login_helper: %s": "login_helper not found: %s",
+    "Не найден Python с colab-cli и google-auth (runtime/python).":
+        "No Python with colab-cli and google-auth found (runtime/python).",
+    "Открыл браузер: выберите Google-аккаунт и разрешите доступ (только Colab).":
+        "Browser opened: choose the Google account and allow access (Colab only).",
+    "Не удалось открыть браузер: %r — откройте ссылку вручную":
+        "Could not open the browser: %r — open the link manually",
+    "Аккаунт №%d переподключён — запрошены только разрешения Colab.":
+        "Account #%d reconnected — only Colab scopes were requested.",
+    "Не удалось отозвать старый доступ Google — текущий токен сохранён и продолжает работать.":
+        "Could not revoke the old Google grant — the current token was kept and keeps working.",
+    "Переподключение не завершено (код %d) — можно повторить.":
+        "Reconnect did not finish (code %d) — you can retry.",
+    "Не удалось запустить переподключение: %r": "Could not start reconnect: %r",
+    "Обновляю список аккаунтов и разрешений…": "Refreshing accounts and permissions…",
+    "[oauth] проверка разрешений недоступна: %s": "[oauth] permission inspection unavailable: %s",
+}
+try:  # keep tr/trf/auto working without touching vl/i18n.py (outside this patch's scope)
+    for _ru, _en in _OAUTH_RU_EN.items():
+        i18n.RU_EN.setdefault(_ru, _en)
+except Exception:  # noqa: BLE001
+    pass
+
+
 class InstallTab(ctk.CTkFrame):
     """Install tab embedded into the VirtualLive window (vl/shell.py)."""
 
@@ -276,6 +371,68 @@ class InstallTab(ctk.CTkFrame):
                                       height=38, width=220)
         self.btn_colab.pack(side="left", padx=(10, 0))
 
+        # Google permissions (Colab only): requested vs granted scopes, legacy
+        # Drive/profile/cloud warning and a "Reconnect" action.  Read-only local
+        # inspection (never touches the network); all texts are localised with
+        # i18n.tr/trf and re-rendered on language switch.
+        orow = ctk.CTkFrame(arow, fg_color=theme.CARD_2, corner_radius=16,
+                            border_width=1, border_color=theme.BORDER_SOFT)
+        orow.grid(row=3, column=0, sticky="ew", pady=(14, 0))
+        orow.grid_columnconfigure(0, weight=1)
+        self.oauth_head = ctk.CTkLabel(
+            orow, text=i18n.tr("Проверка разрешений Google (только чтение)"),
+            text_color=theme.DIM, font=_font(11, "bold"), anchor="w", justify="left")
+        self.oauth_head.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 2))
+        self._reg(lambda: self.oauth_head.configure(
+            text=i18n.tr("Проверка разрешений Google (только чтение)")))
+        self.oauth_req_lbl = ctk.CTkLabel(orow, text="", text_color=theme.FG,
+                                          font=_font(11), anchor="w", justify="left",
+                                          wraplength=840)
+        self.oauth_req_lbl.grid(row=1, column=0, sticky="w", padx=16, pady=(2, 6))
+        self._reg(self._refresh_oauth_texts)
+        self.oauth_sel_row = ctk.CTkFrame(orow, fg_color="transparent")
+        self.oauth_sel_row.grid(row=2, column=0, sticky="w", padx=16, pady=(0, 6))
+        self.oauth_acc_menu = ctk.CTkOptionMenu(
+            self.oauth_sel_row, values=["—"], width=300, command=self._on_oauth_account_selected,
+            **theme.menu_kwargs(height=32, corner_radius=16, font=_font(11)))
+        self.oauth_acc_menu.pack(side="left")
+        self.oauth_acc_menu.set("—")
+        self.btn_oauth_refresh = self._button(
+            self.oauth_sel_row, "install.refresh_list", self._oauth_refresh_clicked,
+            height=32, width=190, font_size=11)
+        self.btn_oauth_refresh.pack(side="left", padx=(10, 0))
+        self.oauth_granted_lbl = ctk.CTkLabel(orow, text="", text_color=theme.FG,
+                                              font=_font(11), anchor="w", justify="left",
+                                              wraplength=840)
+        self.oauth_granted_lbl.grid(row=3, column=0, sticky="w", padx=16, pady=(0, 2))
+        self.oauth_warn_lbl = ctk.CTkLabel(orow, text="", text_color=theme.FG,
+                                           font=_font(11, "bold"), anchor="w", justify="left",
+                                           wraplength=840)
+        self.oauth_warn_lbl.grid(row=4, column=0, sticky="w", padx=16, pady=(0, 4))
+        self.oauth_note_lbl = ctk.CTkLabel(
+            orow, text="", text_color=theme.DIM, font=_font(10), anchor="w",
+            justify="left", wraplength=840)
+        self.oauth_note_lbl.grid(row=5, column=0, sticky="w", padx=16, pady=(0, 6))
+        obtn = ctk.CTkFrame(orow, fg_color="transparent")
+        obtn.grid(row=6, column=0, sticky="w", padx=16, pady=(0, 12))
+        self.btn_reconnect_oauth = widgets.PillButton(
+            obtn, text=i18n.tr("Переподключить Google (только Colab)"),
+            command=self.reconnect_google,
+            **theme.pill_kwargs(primary=False, height=36,
+                                font=_font(11), width=330, corner_radius=18))
+        self.btn_reconnect_oauth.pack(side="left")
+        self._reg(lambda: self.btn_reconnect_oauth.configure(
+            text=i18n.tr("Переподключить Google (только Colab)")))
+        self._oauth_accounts: list[dict] = []
+        self._oauth_sel_n: int = 0
+        self._oauth_busy: bool = False
+        self._oauth_syncing: bool = False
+        self._oauth_ready: bool = False
+        self._oauth_error: str = ""
+        self._reconnect_proc = None
+        self._reconnect_thread = None
+        self._apply_oauth_ui()
+
         # about card
         self.about_lbl = ctk.CTkLabel(
             self._about_card,
@@ -340,7 +497,8 @@ class InstallTab(ctk.CTkFrame):
             else:
                 self.summary_lbl.configure(text=i18n.t("install.checking_env"))
                 self._set_env_rows_placeholder()
-            self._apply_accounts(self._accounts)
+            self._apply_accounts(self._accounts, sync=False)
+            self._refresh_oauth_texts()
             self._rebuild_catalog()
             self._apply_status_state()
             if self._busy:
@@ -424,6 +582,12 @@ class InstallTab(ctk.CTkFrame):
                     self._set_status(text, color)
                 elif kind == "report":
                     self._apply_report(payload)
+                elif kind == "oauth_report":
+                    self._on_oauth_report(payload)
+                elif kind == "oauth_log":
+                    self._append_log(payload)
+                elif kind == "oauth_done":
+                    self._on_oauth_done(payload)
                 elif kind == "done":
                     self._on_task_done(payload)
         except queue.Empty:
@@ -845,9 +1009,14 @@ class InstallTab(ctk.CTkFrame):
         self._accounts = accs
         self._apply_accounts(accs)
 
-    def _apply_accounts(self, accs: dict) -> None:
+    def _apply_accounts(self, accs: dict, *, sync: bool = True) -> None:
         self._accounts = accs or {}
-        items = (accs or {}).get("items") or []
+        self._render_accounts_label((accs or {}).get("items") or [])
+        # keep the Google permissions (Colab only) section in sync with the list
+        if sync:
+            self._oauth_start_sync()
+
+    def _render_accounts_label(self, items: list) -> None:
         if items:
             lines = []
             try:
@@ -865,6 +1034,396 @@ class InstallTab(ctk.CTkFrame):
                 text_color=theme.FG)
         else:
             self.accounts_lbl.configure(text=i18n.t("install.accounts_none"), text_color=theme.WARN)
+    # ------------------------------------------------- Google permissions (Colab only)
+    @staticmethod
+    def _oauth_modules():
+        """Lazily import oauth_scopes/oauth_inspect from voice/tools (headless-safe)."""
+        tools = os.path.join(paths.VOICE_DIR, "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import oauth_inspect  # noqa: PLC0415
+        import oauth_scopes  # noqa: PLC0415
+
+        return oauth_scopes, oauth_inspect
+
+    def _oauth_start_sync(self) -> None:
+        """Inspect accounts/scopes in a background thread (never blocks the UI)."""
+        if getattr(self, "_oauth_syncing", False):
+            return
+        if getattr(self, "_shutdown_done", False):
+            return
+        self._oauth_syncing = True
+        if not self._oauth_accounts:
+            self._oauth_ready = False
+        self._oauth_error = ""
+        try:
+            self._refresh_oauth_texts()
+        except Exception:  # noqa: BLE001
+            pass
+        threading.Thread(target=self._oauth_sync_worker, daemon=True).start()
+
+    def _oauth_sync_worker(self) -> None:
+        reports: list[dict] = []
+        err = ""
+        try:
+            _scopes, oi = self._oauth_modules()
+            reports = oi.inspect_accounts()
+        except Exception as exc:  # noqa: BLE001
+            err = repr(exc)
+            try:
+                # Never touch Tk widgets from this worker thread: queue the log.
+                self._q.put(("oauth_log", i18n.trf(
+                    "[oauth] проверка разрешений недоступна: %s", exc)))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self._q.put(("oauth_report", {"reports": reports, "error": err}))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_oauth_report(self, payload: dict) -> None:
+        self._oauth_syncing = False
+        if getattr(self, "_shutdown_done", False):
+            return
+        reports = payload.get("reports") or []
+        self._oauth_error = payload.get("error") or ""
+        self._oauth_accounts = reports
+        self._oauth_ready = True
+        nums = [int(r.get("n") or 0) for r in reports]
+        current = getattr(self, "_oauth_sel_n", 0)
+        if current not in nums:
+            active = 0
+            try:
+                import colab_runtime as wc  # noqa: PLC0415
+                active = int(wc.active_account() or 0)
+            except Exception:  # noqa: BLE001
+                active = 0
+            if active in nums:
+                current = active
+            elif nums:
+                current = nums[0]
+            else:
+                current = 0
+            self._oauth_sel_n = current
+        self._refresh_oauth_texts()
+        # keep the plain accounts list (tokens only) in sync with pending markers too
+        try:
+            items = [{"n": r["n"], "email": r.get("email") or "", "ok": bool(r.get("has_token"))}
+                     for r in reports if r.get("has_token")]
+            if items and (self._accounts or {}).get("items") != items:
+                self._accounts = {"items": items, "installed": True}
+                self._render_accounts_label(items)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _oauth_selected(self) -> dict | None:
+        for r in self._oauth_accounts:
+            if int(r.get("n") or 0) == int(getattr(self, "_oauth_sel_n", 0) or 0):
+                return r
+        return None
+
+    def _oauth_label(self, r: dict) -> str:
+        email = r.get("email") or i18n.t("install.accounts_email_none")
+        label = "№%s — %s" % (r.get("n"), email)
+        if r.get("pending"):
+            label += " · " + i18n.tr("ожидает входа")
+        elif r.get("has_token"):
+            tokens = r.get("tokens") or []
+            if tokens:
+                label += " · " + i18n.tr("выдано: %s") % ", ".join(tokens)
+        else:
+            label += " · " + i18n.tr("не выполнен вход")
+        return label
+
+    def _apply_oauth_ui(self) -> None:
+        """Apply language/state to the Google permissions section."""
+        self._refresh_oauth_texts()
+
+    def _refresh_oauth_texts(self) -> None:
+        """Re-render all text of the Google permissions section (EN/RU live)."""
+        try:
+            scopes_mod, _oi = self._oauth_modules()
+            req = scopes_mod.requested_scopes()
+            req_txt = " · ".join(req)
+        except Exception:  # noqa: BLE001
+            req_txt = "openid · userinfo.email · colaboratory"
+        try:
+            self.oauth_req_lbl.configure(
+                text=i18n.trf("Запрашиваем у Google (только Colab): %s — без Google Диска, "
+                              "профиля и cloud-platform.", req_txt))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.oauth_note_lbl.configure(text=i18n.tr(
+                "Существующие аккаунты (от прежних версий или входа через colab-cli) хранят "
+                "старые разрешения, включая Google Диск. Сокращение списка в приложении не "
+                "меняет уже выданный Google доступ — нажмите «Переподключить Google (только "
+                "Colab)»: старый доступ будет отозван, затем вход запросит только три "
+                "разрешения Colab. Вручную: myaccount.google.com/permissions."))
+        except Exception:  # noqa: BLE001
+            pass
+        # account selector values (keep the current selection if still present)
+        reports = self._oauth_accounts or []
+        try:
+            labels = [self._oauth_label(r) for r in reports]
+            if labels:
+                self.oauth_acc_menu.configure(values=labels, state="normal")
+                sel = self._oauth_selected()
+                self.oauth_acc_menu.set(self._oauth_label(sel) if sel else labels[0])
+            else:
+                self.oauth_acc_menu.configure(values=["—"], state="disabled")
+                self.oauth_acc_menu.set("—")
+        except Exception:  # noqa: BLE001
+            pass
+        # granted scopes + warnings for the selected account
+        try:
+            self._render_oauth_granted()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            can = bool(reports) and not self._oauth_busy
+            self.btn_reconnect_oauth.configure(state=("normal" if can else "disabled"))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _render_oauth_granted(self) -> None:
+        if not self._oauth_ready:
+            if self._oauth_error and not self._oauth_accounts:
+                self.oauth_granted_lbl.configure(
+                    text=i18n.tr("Выдано: неизвестно (проверка недоступна)"),
+                    text_color=theme.WARN)
+            else:
+                self.oauth_granted_lbl.configure(
+                    text=i18n.tr("Проверка разрешений…"), text_color=theme.DIM)
+            self.oauth_warn_lbl.configure(text="")
+            return
+        if not self._oauth_accounts:
+            if self._oauth_error:
+                self.oauth_granted_lbl.configure(
+                    text=i18n.tr("Выдано: неизвестно (проверка недоступна)"),
+                    text_color=theme.WARN)
+            else:
+                self.oauth_granted_lbl.configure(
+                    text=i18n.tr("Вход не выполнен — нажмите «Войти через Google…»."),
+                    text_color=theme.WARN)
+            self.oauth_warn_lbl.configure(text="")
+            return
+        rep = self._oauth_selected()
+        if rep is None:
+            self.oauth_granted_lbl.configure(text=i18n.tr("Проверка разрешений…"),
+                                             text_color=theme.DIM)
+            self.oauth_warn_lbl.configure(text="")
+            return
+        try:
+            scopes_mod, _oi = self._oauth_modules()
+        except Exception as exc:  # noqa: BLE001
+            self.oauth_granted_lbl.configure(
+                text=i18n.trf("Выдано: неизвестно (проверка недоступна)"), text_color=theme.WARN)
+            self.oauth_warn_lbl.configure(text="")
+            return
+        email = rep.get("email") or i18n.t("install.accounts_email_none")
+        if rep.get("pending"):
+            self.oauth_granted_lbl.configure(
+                text=i18n.tr("Выдано: — (старый доступ отозван)"), text_color=theme.WARN)
+        elif not rep.get("has_token"):
+            self.oauth_granted_lbl.configure(text=i18n.tr("Выдано: вход не выполнен"),
+                                             text_color=theme.DIM)
+        elif not rep.get("known"):
+            self.oauth_granted_lbl.configure(
+                text=i18n.trf("Выдано аккаунту №%d (%s): %s", rep.get("n"), email,
+                              i18n.tr("неизвестно (в токене нет списка разрешений)")),
+                text_color=theme.WARN)
+        else:
+            granted = " · ".join(scopes_mod.short_name(s) for s in (rep.get("scopes") or []))
+            self.oauth_granted_lbl.configure(
+                text=i18n.trf("Выдано аккаунту №%d (%s): %s", rep.get("n"), email, granted),
+                text_color=theme.FG)
+        # warning line: legacy Drive/profile/cloud scopes or anything outside Colab-only
+        parts: list[str] = []
+        colour = theme.FG
+        if rep.get("pending"):
+            parts.append(i18n.tr(
+                "⚠ Старый доступ отозван, вход не завершён — нажмите «Переподключить Google "
+                "(только Colab)»."))
+            colour = theme.WARN
+        elif rep.get("has_token"):
+            try:
+                legacy = scopes_mod.legacy_scopes(rep.get("scopes") or [])
+                extra = scopes_mod.extra_scopes(rep.get("scopes") or [])
+                missing = scopes_mod.missing_required(rep.get("scopes") or [])
+            except Exception:  # noqa: BLE001
+                legacy, extra, missing = [], [], []
+            legacy_names = " · ".join(scopes_mod.short_name(s) for s in legacy)
+            extra_names = " · ".join(scopes_mod.short_name(s) for s in extra)
+            if legacy:
+                parts.append(i18n.trf(
+                    "⚠ Старые разрешения: %s — войдите снова, чтобы их отозвать.",
+                    legacy_names))
+                colour = theme.WARN
+            elif extra:
+                parts.append(i18n.trf(
+                    "⚠ Другие лишние разрешения: %s — войдите снова, чтобы их отозвать.",
+                    extra_names))
+                colour = theme.WARN
+            if missing:
+                parts.append(i18n.trf("⚠ Нет обязательных разрешений: %s",
+                                      " · ".join(scopes_mod.short_name(s) for s in missing)))
+                colour = theme.WARN
+            if not parts:
+                if not rep.get("known"):
+                    parts.append(i18n.tr("⚠ Список разрешений неизвестен — войдите снова."))
+                    colour = theme.WARN
+                elif rep.get("colab_only"):
+                    parts.append(i18n.tr("✓ Только Colab — лишних разрешений нет"))
+                    colour = theme.GOOD
+                else:
+                    parts.append(i18n.tr("⚠ Разрешения отличаются от Colab-only — войдите снова."))
+                    colour = theme.WARN
+        self.oauth_warn_lbl.configure(text="\n".join(parts), text_color=colour)
+
+    def _on_oauth_account_selected(self, label: str) -> None:
+        for r in self._oauth_accounts:
+            try:
+                if self._oauth_label(r) == label:
+                    self._oauth_sel_n = int(r.get("n") or 0)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        try:
+            self._render_oauth_granted()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _oauth_refresh_clicked(self) -> None:
+        self._oauth_start_sync()
+
+    def _oauth_pick_account(self) -> int:
+        """Account number for the reconnect action (selected, else active, else next)."""
+        n = int(getattr(self, "_oauth_sel_n", 0) or 0)
+        if n:
+            return n
+        try:
+            import colab_runtime as wc  # noqa: PLC0415
+            active = int(wc.active_account() or 0)
+            if active:
+                return active
+            nums = wc.account_numbers()
+            if nums:
+                return int(nums[0])
+            return int(wc.next_account_number())
+        except Exception:  # noqa: BLE001
+            return 1
+
+    def reconnect_google(self) -> None:
+        """Revoke the account's old Google grant and sign in again (Colab only).
+
+        Launches ``voice/tools/login_helper.py --revoke-old`` with the same
+        hidden-console/streaming pattern as the Voice tab; the browser shows
+        Google's consent screen for the three Colab scopes only.
+        """
+        if self._oauth_busy:
+            return
+        n = self._oauth_pick_account()
+        try:
+            _scopes, oi = self._oauth_modules()
+            helper = oi.LOGIN_HELPER
+            py = oi.login_python()
+        except Exception as exc:  # noqa: BLE001
+            self._append_log(i18n.trf("Не удалось запустить переподключение: %r", exc))
+            self._set_status(i18n.trf("Не удалось запустить переподключение: %r", exc), theme.BAD)
+            return
+        if not os.path.isfile(helper):
+            msg = i18n.trf("Не найден login_helper: %s", helper)
+            self._append_log(msg)
+            self._set_status(msg, theme.BAD)
+            return
+        if not py or not os.path.isfile(py):
+            msg = i18n.tr("Не найден Python с colab-cli и google-auth (runtime/python).")
+            self._append_log(msg)
+            self._set_status(msg, theme.BAD)
+            return
+        port = 18765 + int(n)
+        # Pass the resolved helper explicitly: ``login_command``'s default is
+        # bound at import time, which would bypass ``oi.LOGIN_HELPER``.
+        cmd = oi.login_command(py, n, port, revoke_old=True, wait=600, helper=helper)
+        self._oauth_busy = True
+        self._set_status(i18n.trf("Переподключение аккаунта №%d — откроется браузер…", n),
+                         theme.WARN)
+        self._append_log("=== " + i18n.trf("Переподключение Google (только Colab): аккаунт №%d", n) + " ===")
+        self._append_log("[oauth] python: %s" % py)
+        self._refresh_oauth_texts()
+
+        def work():
+            rc = -1
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+                    env=dict(os.environ, PYTHONIOENCODING="utf-8"), **_hidden_kwargs())
+                self._reconnect_proc = proc
+                opened = False
+                for raw in iter(proc.stdout.readline, b""):
+                    line = raw.decode("utf-8", "replace").rstrip()
+                    if not line:
+                        continue
+                    if line.startswith("AUTH_URL: "):
+                        url = line[len("AUTH_URL: "):].strip()
+                        self._q.put(("oauth_log", i18n.tr("Открыл браузер: выберите "
+                                                          "Google-аккаунт и разрешите доступ "
+                                                          "(только Colab).")))
+                        if not opened:
+                            opened = True
+                            try:
+                                plat.open_url(url)
+                            except Exception as exc:  # noqa: BLE001
+                                self._q.put(("oauth_log", i18n.trf(
+                                    "Не удалось открыть браузер: %r — откройте ссылку вручную",
+                                    exc) + " " + url))
+                        continue
+                    if line.startswith(("SCOPES:", "REVOKE_OLD:", "OLD_SCOPES:", "OLD_TOKEN_DROPPED",
+                                        "TOKEN_SAVED", "LOGIN_OK:", "LOGIN_ERROR:", "LOGIN_TIMEOUT",
+                                        "REDIRECT:")):
+                        self._q.put(("oauth_log", i18n.external(line)))
+                    else:
+                        self._q.put(("oauth_log", i18n.external(line)))
+                rc = proc.wait()
+            except Exception as exc:  # noqa: BLE001
+                self._q.put(("oauth_log", i18n.trf("Не удалось запустить переподключение: %r",
+                                                   exc)))
+            finally:
+                self._reconnect_proc = None
+                self._q.put(("oauth_done", {"n": n, "rc": rc}))
+
+        self._reconnect_thread = threading.Thread(target=work, daemon=True)
+        self._reconnect_thread.start()
+
+    def _on_oauth_done(self, payload: dict) -> None:
+        n = int(payload.get("n") or 0)
+        rc = int(payload.get("rc") if payload.get("rc") is not None else -1)
+        self._oauth_busy = False
+        if rc == 0:
+            self._set_status(i18n.trf(
+                "Аккаунт №%d переподключён — запрошены только разрешения Colab.", n),
+                theme.GOOD)
+            self._append_log(i18n.trf(
+                "Аккаунт №%d переподключён — запрошены только разрешения Colab.", n))
+        elif rc == 6:
+            msg = i18n.tr("Не удалось отозвать старый доступ Google — текущий токен сохранён и "
+                          "продолжает работать.")
+            self._set_status(msg, theme.BAD)
+            self._append_log(msg)
+        elif rc == 2:
+            self._set_status(i18n.tr("Переподключение не завершено — время ожидания истекло."),
+                             theme.WARN)
+        else:
+            msg = i18n.trf("Переподключение не завершено (код %d) — можно повторить.", rc)
+            self._set_status(msg, theme.WARN)
+            self._append_log(msg)
+        self._oauth_start_sync()
+        try:
+            self.refresh()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _rebuild_catalog(self) -> None:
         for w in self.catalog_box.winfo_children():
@@ -1054,6 +1613,14 @@ class InstallTab(ctk.CTkFrame):
             self.progress.stop_pulse()
         except Exception:  # noqa: BLE001
             pass
+        # Stop a pending reconnect browser-login helper started from this tab.
+        proc = getattr(self, "_reconnect_proc", None)
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            self._reconnect_proc = None
 
 
 __all__ = ["InstallTab"]

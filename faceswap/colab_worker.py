@@ -231,10 +231,15 @@ def main() -> int:
                 break
         final = job["out"]
         if ffmpeg:
-            rc = os.system(
-                f'"{ffmpeg}" -y -hide_banner -loglevel error -i "{silent}" '
-                f'-c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p "{final}"'
-            )
+            # Argument list (no shell): the output path comes from job.json and
+            # must never be interpreted by a shell.
+            import subprocess
+            rc = subprocess.run(
+                [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", silent,
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                 "-pix_fmt", "yuv420p", final],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ).returncode
             if rc != 0 or not os.path.isfile(final) or os.path.getsize(final) < 1024:
                 os.replace(silent, final)
         else:

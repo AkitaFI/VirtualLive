@@ -159,7 +159,7 @@ function Copy-Tree {
 Write-Step "Staging application files"
 
 # app.py + top-level docs
-foreach ($f in "app.py", "README_RU.md", "README.md", "LICENSE", "THIRD_PARTY.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md") {
+foreach ($f in "app.py", "README_RU.md", "README.md", "LICENSE", "NOTICE.md", "PRIVACY.md", "THIRD_PARTY.md", "CHANGELOG.md", "SECURITY.md", "CONTRIBUTING.md") {
     $src = Join-Path $Repo $f
     if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $Dist $f) -Force }
     else { Write-Warning "Missing top-level file: $f" }

@@ -20,6 +20,7 @@ import sys
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _WS = os.path.dirname(_HERE)
@@ -122,6 +123,105 @@ def _parse_spec(spec: str) -> tuple[str, str]:
         s, api = s.rsplit("@", 1)
         s, api = s.strip(), api.strip().upper()
     return s, api
+
+
+# --------------------------------------------------------------------------- #
+# Linux: cpal/ALSA cannot see PulseAudio/PipeWire device names
+# --------------------------------------------------------------------------- #
+# The Rust client uses cpal, whose Linux host is ALSA.  ALSA only exposes PCM
+# names such as ``default``, ``pulse``, ``pipewire`` or ``hw:CARD=...``; the
+# friendly device names (``VirtualLive_Cable``, ``<sink>.monitor``, USB mic
+# names, ...) come from the PulseAudio/PipeWire server.  Passing such a name
+# straight to cpal fails with ``device not found``.  Map it to the ALSA
+# ``pulse`` PCM and tell the PulseAudio client which device to use through
+# PULSE_SINK (output) / PULSE_SOURCE (input).
+_ALSA_PCM_NAMES = frozenset({
+    "default", "sysdefault", "pulse", "pipewire", "null", "jack", "oss",
+    "dmix", "dsnoop",
+})
+_ALSA_PCM_PREFIXES = (
+    "hw:", "plughw:", "sysdefault:", "front:", "rear:", "center:", "lfe:",
+    "side:", "surround", "iec958:", "spdif:", "hdmi:", "usbstream:", "dmix:",
+    "dsnoop:", "softvol:", "default:",
+)
+# sounddevice's PulseAudio host API exposes these placeholders instead of a
+# concrete device; they mean "PulseAudio default" (no PULSE_* override).
+_PULSE_DEFAULT_ALIASES = frozenset({
+    "default sink", "default source", "default output", "default input",
+})
+
+
+def is_alsa_pcm(spec: str) -> bool:
+    """True when *spec* names an ALSA PCM that cpal can open directly."""
+    s = str(spec or "").strip()
+    if not s:
+        return False
+    s = s.split("@", 1)[0].strip().lower()
+    return s in _ALSA_PCM_NAMES or s.startswith(_ALSA_PCM_PREFIXES)
+
+
+def linux_client_device_map(in_spec: str, out_spec: str) -> tuple[str, str, dict[str, str]]:
+    """Map Linux device specs to cpal/ALSA PCMs for the Rust client.
+
+    Returns ``(in_dev, out_dev, env)``:
+
+    * an ALSA PCM name (``default``, ``pulse``, ``hw:...``, ...) is passed
+      through unchanged;
+    * any other name (PulseAudio/PipeWire device, e.g. ``VirtualLive_Cable``,
+      ``VirtualLive_Cable.monitor`` or a mic name) becomes the ALSA ``pulse``
+      PCM, with ``PULSE_SOURCE`` (input) / ``PULSE_SINK`` (output) added to
+      *env* so PulseAudio routes to the selected device;
+    * sounddevice's ``Default Source`` / ``Default Sink`` placeholders and an
+      empty input become the ``pulse`` PCM with the PulseAudio default device;
+    * an empty output falls back to :func:`default_out_spec` (the virtual
+      cable) and is mapped like any other PulseAudio name.
+
+    Windows and macOS are not affected: callers only use this on Linux.
+    """
+    env: dict[str, str] = {}
+
+    def strip_api(spec: str) -> str:
+        """Drop a trailing '@<host API>' suffix, keeping names that contain '@'."""
+        s = str(spec or "").strip()
+        if "@" in s:
+            base, api = s.rsplit("@", 1)
+            if api.strip().upper() in ("ALSA", "PULSEAUDIO", "PULSE", "JACK", "OSS", "MME",
+                                       "WASAPI", "DIRECTSOUND", "WDM-KS", "COREAUDIO"):
+                s = base.strip()
+        return s
+
+    def one(spec: str, kind: str) -> str:
+        raw = str(spec or "").strip()
+        name = strip_api(raw)
+        if not name and kind == "output":
+            raw = default_out_spec()
+            name = strip_api(raw)
+        if not name:
+            # Empty input: let the Pulse client pick the OS default source
+            # (cpal's own default would be ALSA's "default" PCM, which is not
+            # necessarily the PulseAudio default).
+            return "pulse" if kind == "input" else raw
+        if name.isdigit():
+            # Bare sounddevice index -> resolve to a name so PulseAudio can
+            # route it (cpal matches device names, not sounddevice indices).
+            try:
+                import sounddevice as sd  # noqa: PLC0415
+                name = str(sd.query_devices(int(name)).get("name") or name)
+            except Exception:  # noqa: BLE001
+                return raw
+        if is_alsa_pcm(name):
+            return name
+        if name.lower() in _PULSE_DEFAULT_ALIASES:
+            return "pulse"
+        if kind == "input":
+            env["PULSE_SOURCE"] = name
+        else:
+            env["PULSE_SINK"] = name
+        return "pulse"
+
+    in_dev = one(in_spec, "input")
+    out_dev = one(out_spec, "output")
+    return in_dev, out_dev, env
 
 
 def resolve(spec, kind: str = "input",
@@ -324,8 +424,9 @@ def preferred_output(outs: list[str]) -> str:
 
 
 __all__ = [
-    "IS_WIN", "IS_MAC",
+    "IS_WIN", "IS_MAC", "IS_LINUX",
     "virtual_output_hints", "virtual_input_hints",
     "default_out_spec", "default_mic_spec",
     "resolve", "list_inputs", "list_outputs", "preferred_mic", "preferred_output",
+    "is_alsa_pcm", "linux_client_device_map",
 ]

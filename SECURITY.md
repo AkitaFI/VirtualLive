@@ -16,12 +16,59 @@ practical. Please give us a reasonable window before public disclosure.
 
 - VirtualLive application code (`app.py`, `vl/`, `voice/`, `faceswap/`),
   packaging scripts, installers and CI workflows.
+- The **vendored Deep-Live-Cam modules** in `faceswap/dlc/` **as integrated
+  and modified by VirtualLive** (package rename, model paths,
+  `dlc_bridge.py`, engine/webcam/service wiring). We will fix or mitigate
+  integration-level issues and backport relevant upstream fixes where
+  practical; please also report confirmed upstream bugs to
+  <https://github.com/hacksider/Deep-Live-Cam> (AGPL-3.0 project).
 - The bundled runtime layout and the launcher (`packaging/launcher-rs`).
 - Secrets or personal data accidentally committed to the repository.
 
 Out of scope: vulnerabilities in third-party drivers/models/Python packages
-(report them upstream), Google Colab/Google OAuth, and issues that require an
-already-compromised machine or a malicious local administrator.
+(report them upstream), Google Colab/Google OAuth, the unmodified upstream
+Deep-Live-Cam project itself, and issues that require an already-compromised
+machine or a malicious local administrator.
+
+## Vendored third-party code (Deep-Live-Cam, AGPL-3.0)
+
+- `faceswap/dlc/` is **vendored upstream code**, not code maintained by this
+  project: Deep-Live-Cam 2.2, commit
+  `70f36094eed3e32117eefe770290be22a226e3c6`, AGPL-3.0, modified for
+  VirtualLive. Upstream license: `faceswap/dlc/LICENSE`; modifications:
+  `faceswap/dlc/README.md`.
+- **Security fixes from upstream may need to be backported manually.** We track
+  Deep-Live-Cam releases/security-relevant commits and re-vendor or patch the
+  affected modules when needed, but there is no automatic upstream sync. When
+  reporting a vulnerability in `faceswap/dlc/`, say whether it exists in
+  upstream Deep-Live-Cam; we will coordinate disclosure with upstream where
+  appropriate.
+- **No telemetry added.** The vendored code makes no analytics/usage/telemetry
+  calls. Its only outbound HTTP is the upstream model downloader
+  (`modules/model_downloader.py`, `utilities.conditional_download`), which
+  fetches from HuggingFace `hacksider/deep-live-cam` **only when a model file
+  is missing locally**; in VirtualLive models are normally installed into
+  `faceswap/models` by the Install tab / Colab bootstrap. TLS verification for
+  that downloader uses certifi (upstream fix for #1890).
+- The vendored code runs in-process (locally, or in the user's own Colab T4
+  service). It is not sandboxed; a malicious model file or crafted media is
+  processed by the same ONNX Runtime/OpenCV/FFmpeg stack as the rest of the
+  face-swap engine. Only use models from the sources listed in
+  [THIRD_PARTY.md](THIRD_PARTY.md).
+- VirtualLive **does not expose** the upstream NSFW content filter, GPEN
+  models or face-mapping UI; dead upstream branches remain in the vendored
+  files. Any content is processed as given — lawful, consensual use is the
+  user's responsibility.
+- The vendored code is distributed under AGPL-3.0; see [NOTICE.md](NOTICE.md)
+  and [THIRD_PARTY.md](THIRD_PARTY.md) §1.4/§5 for obligations.
+- The Colab bundle (`faceswap/dlc_bundle.zip`, built on demand by
+  `voice/colab_runtime.py::ensure_fs_bundle()` and uploaded to the user's own
+  Colab runtime) contains copies of `faceswap/dlc_bridge.py`, `faceswap/dlc/`
+  (`__init__.py`, `LICENSE`, `README.md`, `modules/**/*.py`); it does **not**
+  contain models (`faceswap/models/` is not packaged), accounts or personal
+  data. `voice/fs_bootstrap.py` extracts it into `/content/faceswap/` with a
+  zip-slip guard (only `dlc_bridge.py` and `dlc/**` entries are accepted) and
+  falls back to the legacy `dlc_look` path if the bundle is unavailable.
 
 ## Secrets and private data — repository policy
 
@@ -34,10 +81,11 @@ The repository and the release installers contain **no**:
 
 `.gitignore` excludes `voice/accounts/`, `voice/voices/*` (except the empty
 `voices.json`), `voice/pycolab/`, `faceswap/models/`, `faceswap/samples/`,
-`faceswap/outputs/`, `cloud-pack/`, `runtime/`, `cache/`, `logs/`,
-`VBCABLE_Driver_Pack*.zip` and `BlackHole*.pkg`. **Never force-add** these
-paths. If you find a secret or private file in the repository or in a release
-asset, report it privately as above so it can be removed and rotated.
+`faceswap/outputs/`, `faceswap/dlc_bundle.zip`, `cloud-pack/`, `runtime/`,
+`cache/`, `logs/`, `VBCABLE_Driver_Pack*.zip` and `BlackHole*.pkg`. **Never
+force-add** these paths. If you find a secret or private file in the repository
+or in a release asset, report it privately as above so it can be removed and
+rotated.
 
 ## How credentials are stored (user-facing warning)
 
@@ -59,12 +107,67 @@ asset, report it privately as above so it can be removed and rotated.
 - The SSH key created for the Colab tunnel (`~/.ssh/id_ed25519`) is a normal
   user SSH key outside the app; it is used only for the `colab ssh` tunnel.
 
+## Google OAuth permissions (Colab only)
+
+- VirtualLive's sign-in helper (`voice/tools/login_helper.py`) requests
+  **only** `openid`, `https://www.googleapis.com/auth/userinfo.email` and
+  `https://www.googleapis.com/auth/colaboratory` (defined once in
+  `voice/tools/oauth_scopes.py`, mirrored as `login_helper.COLAB_SCOPES`).
+  There is **no** fallback scope list and `colab_cli.auth.PUBLIC_SCOPES` is not
+  imported: that upstream list still includes `drive.file`, `userinfo.profile`
+  and `cloud-platform`.
+- No Google Drive scope (`drive.file` or any other `drive*` scope),
+  `userinfo.profile` or `cloud-platform` is requested, and VirtualLive has no
+  Drive mount/Drive API calls; `colab drivemount` is never invoked. With no
+  `include_granted_scopes` parameter, a fresh sign-in does not merge previously
+  granted scopes back into the request.
+- The OAuth **client** and flow stay `colab-cli`'s installed-app client
+  (`colab_cli/oauth_config.json`); VirtualLive only narrows the requested scope
+  list and uses a loopback redirect (`http://localhost:<port>/`) with PKCE and
+  `prompt=consent`. The token is written to the account's own plaintext keyring
+  after sign-in.
+- **Old tokens still carry the wider grant.** Tokens from earlier VirtualLive
+  versions (or any earlier `colab-cli` sign-in) include `drive.file`,
+  `userinfo.profile` and `cloud-platform`. Narrowing the request does not
+  retroactively change a grant Google already issued; existing accounts keep
+  working (colab-cli still authenticates with them). The Install tab
+  read-only inspection parses the stored token (`keyring_pass.cfg`, or legacy
+  `token.json`) and flags any Drive/profile/cloud-platform scopes.
+- **Reconnect** (`--revoke-old`): the old grant is revoked at
+  `https://oauth2.googleapis.com/revoke` first, then the reduced-scope flow
+  runs. If revocation fails, the old local token is kept and the reconnect is
+  aborted. If the token already has only the Colab-only scopes, revocation is
+  skipped so a working token is not invalidated (the new sign-in replaces it on
+  success). A pending-reconnect marker (`.oauth_reconnect_pending.json` inside
+  the account profile) is written after a successful revoke and cleared only
+  after the new token is saved, so an interrupted reconnect is visible in the
+  UI. Without the button, revoke manually at
+  <https://myaccount.google.com/permissions> and sign in again.
+- `voice/tools/smoke_oauth_scopes.py` is the headless regression test for this
+  policy (requested list, flow/auth URL, helpers, fake-token inspection, UI
+  section). Fresh browser consent itself cannot be automated and requires a
+  manual login.
+
 ## Network exposure
 
 - The Colab SSH tunnel forwards remote ports to local loopback
-  (`127.0.0.1`: 8765 RVC server, 8766 face-swap service, 19000 static file
-  server, 19002 upload receiver). These bind to `127.0.0.1` and are not
-  reachable from the network while the tunnel is up.
+  (`127.0.0.1`: 8765 RVC server, 8766 face-swap service, 19000 file server,
+  19002 upload receiver). These bind to `127.0.0.1` and are not reachable from
+  the network while the tunnel is up.
+- **Port 19000 is a restricted read-only file server**
+  (`voice/pc_file_server.py`), not a directory listing: it serves only an
+  allowlist of runtime files (server scripts, `voices.json`, the five voice
+  files per voice id, base models, the DLC bundle, training datasets/checkpoints
+  and face-swap models). OAuth account profiles, keyrings, logs, caches and
+  arbitrary files under the app directory are refused with 404. Earlier builds
+  used `python -m http.server --directory <app>`, which exposed
+  `voice/accounts/**` (tokens, e-mails) to local processes and to the tunnel;
+  this is fixed.
+- The RVC streaming server (`voice/server_streaming.py`) binds to `127.0.0.1`
+  by default. On the Colab runtime it is started with `--host 127.0.0.1`
+  (`colab_bootstrap.py`); a deliberate LAN server can opt in with
+  `--host 0.0.0.0` or `RVC_HOST`. It has no authentication, so never expose it
+  to untrusted networks.
 - The local voice server (port 8767) and the shared face-swap service (8766)
   also listen on `127.0.0.1` only. Do not expose them to untrusted networks.
 - `voice/colab_runtime.py` uploads code/models to **your own** Colab runtime
@@ -86,6 +189,11 @@ asset, report it privately as above so it can be removed and rotated.
 - Release artifacts are built by GitHub Actions from the tagged commit; the
   workflow only adds its own files to the release and never deletes existing
   assets. `SHA256SUMS.txt` covers the built binaries.
+- Vendored Deep-Live-Cam source under `faceswap/dlc/` is committed to this
+  repository (not downloaded at build time) and is covered by the same tagged
+  source; the upstream license is kept at `faceswap/dlc/LICENSE`. Changes to
+  it are reviewed like any other code, and the upstream commit is recorded in
+  `faceswap/dlc/README.md` so security fixes can be backported.
 - Builds are not code-signed (Windows SmartScreen / macOS Gatekeeper will
   warn). Verify `SHA256SUMS.txt` before running an installer if in doubt.
 
@@ -106,5 +214,5 @@ asset, report it privately as above so it can be removed and rotated.
 
 ## Supported versions
 
-Security fixes are provided for the latest release (`v1.0.x`) on a best-effort
-basis. Older releases are not maintained.
+Security fixes are provided for the latest release on a best-effort basis.
+Older releases are not maintained.

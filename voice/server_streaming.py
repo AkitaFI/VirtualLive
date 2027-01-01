@@ -750,7 +750,10 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------- #
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="RVC v2 streaming server (HTTP, multi-voice)")
-    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--host", default=os.environ.get("RVC_HOST", "127.0.0.1"),
+                    help="bind address (default loopback; the SSH tunnel and local "
+                         "clients use 127.0.0.1; set --host 0.0.0.0 only for a "
+                         "deliberate LAN server)")
     ap.add_argument("--port", type=int, default=int(os.environ.get("RVC_PORT", "8765")))
     # legacy single-voice mode
     ap.add_argument("--voice-dir", default=os.environ.get("RVC_VOICE_DIR", os.path.join(_HERE, "voice")),

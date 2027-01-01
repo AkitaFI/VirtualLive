@@ -602,6 +602,64 @@ class FaceSwapEngine:
         except Exception as exc:  # optional feature: never break the swap
             self.log(_tr("Ландмарки 2d106: недоступны (%s); маска рта/лоб пропущены", exc))
 
+    # -- DLC (real Deep-Live-Cam pipeline) helpers --------------------------
+    def _dlc_bridge(self):
+        """Import + configure the vendored Deep-Live-Cam bridge, sharing models.
+
+        The engine's already-loaded InsightFace analyser and inswapper session
+        are injected into the DLC modules so switching between the legacy and
+        DLC paste-back never loads a second copy of the models.
+        """
+        import dlc_bridge
+
+        dlc_bridge.configure(
+            providers=self.providers,
+            models_dir=self._resolve_models_dir(),
+            det_size=self._current_det_size or self.det_size,
+            log=self.log,
+        )
+        if self._app is not None and self._swapper is not None:
+            try:
+                dlc_bridge.share_resources(self._app, self._swapper)
+            except Exception as exc:  # pragma: no cover - defensive
+                self.log(_tr("DLC: не удалось переиспользовать модели (%s)", exc))
+        return dlc_bridge
+
+    def _dlc_use(self, look: Optional["LookOptions"]) -> bool:
+        """True when this run should use the real DLC paste-back pipeline."""
+        if look is None:
+            return False
+        try:
+            import dlc_bridge
+            return bool(dlc_bridge.is_dlc_look(look))
+        except Exception:
+            return False
+
+    def _dlc_swap_frame(self, frame_bgr: np.ndarray, source_face, targets: List[object],
+                        look: Optional["LookOptions"]) -> Tuple[np.ndarray, int]:
+        """Swap ``targets`` with DLC's ``swap_face`` + paste-back pipeline."""
+        bridge = self._dlc_bridge()
+        bridge.apply_options(look, which="all" if len(targets) > 1 else "largest")
+        try:
+            import dlc.modules.globals as _g
+            _g.enable_interpolation = False  # single photo: no previous frame
+        except Exception:
+            pass
+        out = frame_bgr
+        for f in targets:
+            out = bridge.swap_faces(out, source_face, [f], look,
+                                    enhancer=self.use_enhancer and not getattr(look, "enhance", False))
+        return out, len(targets)
+
+    def _dlc_enhance(self, frame_bgr: np.ndarray, faces: List[object]) -> np.ndarray:
+        """GFPGAN enhancement through DLC's enhancer (same model/weights)."""
+        try:
+            bridge = self._dlc_bridge()
+            return bridge.enhance_face(frame_bgr, faces)
+        except Exception as exc:
+            self.log(_tr("DLC-энхансер: пропуск (%s)", exc))
+            return frame_bgr
+
     def _swap_look_face(self, out: np.ndarray, frame_bgr: np.ndarray,
                         source_face, target_face, look: Optional["LookOptions"],
                         original_frame: Optional[np.ndarray] = None,
@@ -745,6 +803,9 @@ class FaceSwapEngine:
             faces = self._detect_faces(frame_bgr, with_embedding=False)
         targets = self._pick_faces(faces, which)
         out = frame_bgr
+        if look is not None and self._dlc_use(look):
+            # Real Deep-Live-Cam pipeline (default "DLC" mask mode).
+            return self._dlc_swap_frame(frame_bgr, source_face, targets, look)
         if look is not None:
             self._ensure_look_landmarks(frame_bgr, targets, look)
             original = frame_bgr.copy() if len(targets) > 1 else frame_bgr
@@ -814,6 +875,40 @@ class FaceSwapEngine:
 
             if progress_cb:
                 progress_cb(0.45, _tr("Поиск лиц и замена…"))
+            if self._dlc_use(look):
+                # Real Deep-Live-Cam pipeline: DLC swap + paste-back (+ GFPGAN).
+                bridge = self._dlc_bridge()
+                try:
+                    n = bridge.swap_photo(
+                        src_img_path, target_path, out_path, which=which,
+                        det_size=det_size, face_index=face_index, look=look,
+                        enhancer=bool(self.use_enhancer),
+                        providers=self.providers,
+                        models_dir=self._resolve_models_dir(),
+                        progress_cb=progress_cb,
+                        log=self.log,
+                        source_face=source_face,
+                        app=self._app, swapper=self._swapper,
+                    )
+                except Exception as exc:
+                    self.log(_tr("DLC-пайплайн фото: ошибка (%s); повтор через legacy", exc))
+                    n = 0
+                if n > 0 and os.path.isfile(out_path):
+                    res.ok = True
+                    res.faces_swapped = n
+                    res.elapsed_s = time.time() - t0
+                    res.message = _tr("Готово: заменено лиц — %d, %.1f с", n, res.elapsed_s)
+                    if progress_cb:
+                        progress_cb(1.0, res.message)
+                    self.log(
+                        _tr("Фото (DLC): %s -> %s; лиц: %d; %.2f с; %s",
+                        os.path.basename(src_img_path), os.path.basename(target_path),
+                        n, res.elapsed_s, self.provider_names)
+                    )
+                    return res
+                # DLC path failed: fall back to the legacy in-house blend so the
+                # user still gets a result instead of an error.
+                look = None
             out, n = self._swap_frame(target, source_face, which, detect_only=False,
                                       look=look)
             if n == 0:
@@ -896,6 +991,54 @@ class FaceSwapEngine:
                     _tr("На фото-источнике не найдено лицо. Попробуйте другое фото.")
                 )
             source_face = faces[max(0, min(int(face_index), len(faces) - 1))].face
+
+            if self._dlc_use(look):
+                # Real Deep-Live-Cam pipeline (FFmpeg pipes + DLC per-frame
+                # processing incl. interpolation/sharpness, audio mux).
+                bridge = self._dlc_bridge()
+                work = os.path.join(LOGS_DIR, "dlc_work")
+                try:
+                    ok_dlc, n_frames = bridge.swap_video(
+                        src_img_path, target_video, out_video, which=which,
+                        det_size=det_size, face_index=face_index, look=look,
+                        enhancer=bool(self.use_enhancer),
+                        providers=self.providers,
+                        models_dir=self._resolve_models_dir(),
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_event,
+                        temp_root=work,
+                        log=self.log,
+                        source_face=source_face,
+                        app=self._app, swapper=self._swapper,
+                    )
+                except Exception as exc:
+                    if type(exc).__name__ == "Cancelled":
+                        res.cancelled = True
+                        res.message = _tr("Отменено")
+                        res.elapsed_s = time.time() - t0
+                        return res
+                    self.log(_tr("DLC-пайплайн видео: ошибка (%s); повтор через legacy", exc))
+                    ok_dlc, n_frames = False, 0
+                if ok_dlc and os.path.isfile(out_video):
+                    res.ok = True
+                    res.frames = int(n_frames)
+                    res.faces_swapped = int(n_frames)
+                    res.elapsed_s = time.time() - t0
+                    res.fps = n_frames / max(res.elapsed_s, 1e-6)
+                    res.message = (
+                        f"Готово: {n_frames} кадров за {res.elapsed_s:.1f} с "
+                        f"({res.fps:.1f} fps)"
+                    )
+                    if progress_cb:
+                        progress_cb(1.0, res.message)
+                    self.log(
+                        _tr("Видео (DLC): %s; кадров %d; %.1f с; %.1f fps; %s",
+                        os.path.basename(target_video), n_frames, res.elapsed_s,
+                        res.fps, self.provider_names)
+                    )
+                    return res
+                # DLC pipeline failed → legacy in-house implementation below.
+                look = None
 
             cap = cv2.VideoCapture(target_video)
             if not cap.isOpened():
@@ -1150,6 +1293,38 @@ def run_webcam(
             except Exception:
                 pass
 
+        # --- real Deep-Live-Cam live pipeline (default "DLC" mask mode) -----
+        dlc_bridge = None
+        dlc_async = None
+        dlc_supported = bool(look_opts is not None and engine._dlc_use(look_opts))
+        if dlc_supported:
+            try:
+                dlc_bridge = engine._dlc_bridge()
+                dlc_supported = bool(engine._dlc_use(look_opts))
+                if dlc_supported:
+                    # DLC live path: sharpness + temporal interpolation are
+                    # applied by post_process() (DLC apply_post_processing).
+                    dlc_bridge.apply_options(look_opts, which=which)
+                if dlc_supported and async_swap:
+                    dlc_async = dlc_bridge.create_async_swapper()
+                    # Warm the model before the loop starts so the first
+                    # frames are swapped instead of flashing the raw face.
+                    try:
+                        engine.swapper  # ensure loaded
+                        dlc_bridge.configure(
+                            providers=engine.providers,
+                            models_dir=engine._resolve_models_dir(),
+                            det_size=det_size, log=engine.log,
+                        )
+                        dlc_bridge.share_resources(engine._app, engine._swapper)
+                    except Exception:
+                        pass
+                dlc_bridge.reset_live_state()
+            except Exception as exc:
+                engine.log(_tr("DLC live: недоступен (%s); legacy-режим", exc))
+                dlc_supported = False
+                dlc_async = None
+
         # Async swap worker (latest frame only)
         latest_lock = threading.Lock()
         latest = {"job": None, "result": None, "generation": 0}
@@ -1177,7 +1352,7 @@ def run_webcam(
                 except Exception:
                     pass
 
-        if async_swap:
+        if async_swap and dlc_async is None:
             worker_thread = threading.Thread(
                 target=worker, name="faceswap-webcam-worker", daemon=True
             )
@@ -1203,12 +1378,18 @@ def run_webcam(
             now = time.time()
             # Detect every N frames; reuse last target face in between.
             if last_face is None or frames_since_detect >= detect_interval:
-                detected = engine._pick_faces(
-                    engine._detect_faces_only(frame), which
-                )
-                if look_landmarks:
-                    engine._ensure_look_landmarks(frame, detected, look_opts)
-                last_face = detected[0] if detected else None
+                if dlc_supported and dlc_bridge is not None:
+                    detected = dlc_bridge.detect_live(
+                        frame, which=which, landmarks=bool(look_landmarks)
+                    )
+                    last_face = detected[0] if detected else None
+                else:
+                    detected = engine._pick_faces(
+                        engine._detect_faces_only(frame), which
+                    )
+                    if look_landmarks:
+                        engine._ensure_look_landmarks(frame, detected, look_opts)
+                    last_face = detected[0] if detected else None
                 last_face_time = now
                 frames_since_detect = 0
             frames_since_detect += 1
@@ -1216,7 +1397,30 @@ def run_webcam(
             out = frame
             did_swap = False
             if last_face is not None:
-                if async_swap:
+                if dlc_supported and dlc_bridge is not None:
+                    # Deep-Live-Cam's own live path: AsyncLiveSwapper (or sync
+                    # swap_face) + paste_swapped_face + post-processing.
+                    try:
+                        if dlc_async is not None:
+                            out, swapped_now = dlc_bridge.async_live_swap(
+                                source_face, last_face, frame, dlc_async
+                            )
+                        else:
+                            out, swapped_now = dlc_bridge.live_swap(
+                                source_face, last_face, frame
+                            )
+                        if swapped_now:
+                            did_swap = True
+                            res.faces_swapped += 1
+                        if (float(getattr(look_opts, "sharpness", 0.0) or 0.0) > 0.0
+                                or bool(getattr(look_opts, "interpolation", False))):
+                            out = dlc_bridge.post_process(out, [last_face])
+                        if engine.use_enhancer:
+                            out = dlc_bridge.enhance_live(out, [last_face])
+                    except Exception as exc:
+                        engine.log(_tr("DLC live: кадр без замены (%s)", exc))
+                        out = frame
+                elif async_swap:
                     with latest_lock:
                         latest["job"] = (frame.copy(), last_face)
                         latest["generation"] += 1
@@ -1271,7 +1475,7 @@ def run_webcam(
                         did_swap = True if _ else False
                     except Exception:
                         out = frame
-            if look_opts is not None:
+            if look_opts is not None and not dlc_supported:
                 from dlc_look import temporal_blend
                 if look_opts.interpolation and did_swap:
                     out = temporal_blend(prev_out, out, look_opts.interpolation_weight)
@@ -1304,6 +1508,12 @@ def run_webcam(
             frames += 1
 
         stop_worker.set()
+        if dlc_async is not None:
+            try:
+                dlc_async.close()
+            except Exception:
+                pass
+            dlc_async = None
         res.ok = frames > 0
         res.frames = frames
         res.elapsed_s = time.time() - t0
@@ -1318,6 +1528,11 @@ def run_webcam(
         res.message = _tr("Ошибка камеры: %s", exc)
         return res
     finally:
+        try:
+            if dlc_async is not None:
+                dlc_async.close()
+        except Exception:
+            pass
         try:
             if cap is not None:
                 cap.release()

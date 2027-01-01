@@ -4,14 +4,15 @@
 
 VirtualLive brings together two tools in a single window: an **RVC v2 voice
 changer** (running on your own free Google Colab T4 or locally on your
-GPU/CPU) and **face swap** for photos, videos and webcam (InsightFace
-inswapper + DLC-style blending). Both engines can share **one Colab T4 and one
-SSH tunnel**, or run completely locally without sending audio/video to the
-cloud.
+GPU/CPU) and **face swap** for photos, videos and webcam, powered by the actual
+**Deep-Live-Cam 2.2 processing pipeline** (vendored and modified for
+VirtualLive, AGPL-3.0; InsightFace inswapper + buffalo_l). Both engines can
+share **one Colab T4 and one SSH tunnel**, or run completely locally without
+sending audio/video to the cloud.
 
 > **Language:** English (this file) · Русский: [README_RU.md](README_RU.md)
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/AkitaFI/VirtualLive)](https://github.com/AkitaFI/VirtualLive/releases)
 
 ---
@@ -61,18 +62,32 @@ cloud.
 - **MCP server**: an AI assistant can speak text and convert audio with your
   voices locally — see [MCP](#mcp-let-an-ai-speak-with-your-voice).
 
-**Face swap (InsightFace inswapper_128, ONNX)**
+**Face swap (Deep-Live-Cam 2.2 pipeline, inswapper_128, ONNX)**
 
 - Photos, videos and webcam in real time.
-- "Deep-Live-Cam look": soft DLC mask, optional forehead and mouth masks
-  ("keep my mouth"), Poisson blending, opacity, sharpness, colour matching
-  (LAB), frame interpolation for smoothness, optional GFPGAN-1024 face
-  enhancement.
-- Multi-face detection and swap, source-face picker, detection accuracy.
+- **Real Deep-Live-Cam 2.2 processing pipeline** — vendored and modified for
+  VirtualLive under `faceswap/dlc/` (AGPL-3.0): InsightFace `buffalo_l`
+  detection/recognition/landmarks, `inswapper_128` swap, Deep-Live-Cam
+  masking and paste-back, GFPGAN-1024 face enhancement, live face tracker and
+  the in-memory FFmpeg video pipeline. The same pipeline runs locally and in
+  the shared Colab T4 service.
+- Look controls: soft DLC mask, optional forehead and mouth masks ("keep my
+  mouth"), Poisson blending, opacity, sharpness, colour matching (LAB), frame
+  interpolation for smoothness, optional GFPGAN-1024 face enhancement.
+- The previous in-house look remains available as **legacy mask modes**
+  ("Soft (ours)", "Multiband") for comparison and fallback; the API also
+  accepts `insightface` paste-back, but the UI exposes only the three modes
+  above.
+- Multi-face detection and swap (largest face by default, or all faces),
+  source-face picker, detection accuracy.
 - Output: files in `faceswap/outputs`, preview window and/or a virtual camera
   (OBS Virtual Camera; on Linux OBS/v4l2loopback, best effort).
 - Two backends: **shared Colab T4** (the same T4 as the voice changer — one
   session for both) or **local** (DirectML/CUDA/CoreML/CPU).
+- Models (`inswapper_128.onnx`, `buffalo_l`, optional `gfpgan-1024.onnx`) are
+  **not bundled**: they are downloaded into `faceswap/models` from their
+  original sources (see [Requirements](#requirements) and
+  [THIRD_PARTY.md](THIRD_PARTY.md)).
 
 **Unified shell and setup**
 
@@ -90,14 +105,17 @@ cloud.
 - Portable layout: the app and all of its data live in a single folder
   (Windows: `%LOCALAPPDATA%\Programs\VirtualLive`; macOS:
   `~/Applications/VirtualLive.app`; Linux: `~/.local/share/VirtualLive`).
+- License: **AGPL-3.0** (includes vendored Deep-Live-Cam 2.2 in
+  `faceswap/dlc/`); see [NOTICE.md](NOTICE.md) and
+  [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ---
 
 ## How it works
 
-![How VirtualLive works: PC → VirtualLive → Google account → Colab T4 + Google Drive → VirtualLive → VB-Audio Virtual Cable → games, Discord, streams](docs/architecture.jpg)
+![How VirtualLive works: PC → VirtualLive → Google account → Colab T4 → VirtualLive → VB-Audio Virtual Cable → games, Discord, streams](docs/architecture.jpg)
 
-> Diagram: **PC** → microphone input → **VirtualLive** (capture and send voice) → **Google account** (authorization) → **Google Colab T4** (AI processing & training) + **Google Drive** (model storage) → **VirtualLive** (receive processed voice) → **VB-Audio Virtual Dynamic** (virtual microphone) → games, Discord, streams. Latency: **0.5–1 s.**
+> Diagram: **PC** → microphone input → **VirtualLive** (capture and send voice) → **Google account** (authorization) → **Google Colab T4** (AI processing & training; scripts, models and voices are transferred from your PC over the tunnel — Google Drive is not used) → **VirtualLive** (receive processed voice) → **VB-Audio Virtual Dynamic** (virtual microphone) → games, Discord, streams. Latency: **0.5–1 s.** (The picture is older than the app and still shows "Google Drive"; VirtualLive does not request Drive access — see [PRIVACY.md](PRIVACY.md).)
 
 ```
 ┌──────────────────────── VirtualLive (your PC) ─────────────────────────┐
@@ -117,8 +135,11 @@ cloud.
 ```
 
 - **Colab T4** — Google's free cloud GPU. You need **your own** Google account
-  with Colab access; sign-in happens in the browser through `colab-cli`, and
-  the token is stored only on your computer (inside the account profile).
+  with Colab access; sign-in happens in the browser through VirtualLive's own
+  helper (`voice/tools/login_helper.py`), which reuses `colab-cli`'s installed-app
+  OAuth client with a loopback redirect and asks **only for the three Colab
+  scopes**. The token is stored only on your computer (inside the account
+  profile).
 - **Local** — the same ONNX models run on your PC. Voice runs through a local
   server (port 8767); face swap runs in the local engine. On Windows the voice
   server uses `onnxruntime-directml` (any DX12 GPU); CUDA is also possible on
@@ -151,8 +172,8 @@ they are downloaded from the Install tab:
 
 | Item | Where | Size |
 |---|---|---|
-| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.1.1`, `vl-base-models.zip` | ~262 MB |
-| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.1.1`, `voice-demo.zip` | ~127 MB |
+| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.2.0`, `vl-base-models.zip` | ~262 MB |
+| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.2.0`, `voice-demo.zip` | ~127 MB |
 | Face-swap models: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (optional) | HuggingFace / GitHub InsightFace (links in the app) | ~554 + ~289 + ~366 MB |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (official site) | ~1.3 MB |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (official site) | ~100 KB |
@@ -165,7 +186,7 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 
 ### Windows
 
-1. Download **`VirtualLive-Setup-1.1.1.exe`** and run it.
+1. Download **`VirtualLive-Setup-1.2.0.exe`** and run it.
 2. The installer puts the app into `%LOCALAPPDATA%\Programs\VirtualLive`
    (no admin rights are needed for the app itself; you can choose another
    folder).
@@ -191,14 +212,14 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 > Install tab → Drivers → "Install VB-Cable" (same official package).
 
 **Silent install (automation):**
-`VirtualLive-Setup-1.1.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
+`VirtualLive-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
 Without the `vbcable` task the driver is not touched; with it, it is installed
 only if not already present.
 
 ### macOS
 
-1. Download **`VirtualLive-1.1.1-macos-arm64.dmg`** (Apple Silicon) or
-   **`VirtualLive-1.1.1-macos-x64.dmg`** (Intel Mac).
+1. Download **`VirtualLive-1.2.0-macos-arm64.dmg`** (Apple Silicon) or
+   **`VirtualLive-1.2.0-macos-x64.dmg`** (Intel Mac).
 2. Open the `.dmg` and run **"Установить VirtualLive.command"** (or drag
    `VirtualLive.app` into `~/Applications`). The script copies the app to
    `~/Applications/VirtualLive.app`, adds a Desktop shortcut and offers to
@@ -212,7 +233,7 @@ only if not already present.
    administrator rights (your password is required). BlackHole is not bundled.
    After that choose **BlackHole 2ch** as the voice output device in
    VirtualLive and as the microphone in your game/Discord.
-5. If you prefer a zip: `VirtualLive-1.1.1-macos-<arch>.zip` contains
+5. If you prefer a zip: `VirtualLive-1.2.0-macos-<arch>.zip` contains
    `VirtualLive.app` and the same `Установить VirtualLive.command`.
 
 > macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized. That
@@ -221,11 +242,11 @@ only if not already present.
 
 ### Linux
 
-The main format is **`VirtualLive-1.1.1-linux-x64.tar.gz`**:
+The main format is **`VirtualLive-1.2.0-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.1.1-linux-x64.tar.gz
-cd VirtualLive-1.1.1-linux-x64
+tar -xzf VirtualLive-1.2.0-linux-x64.tar.gz
+cd VirtualLive-1.2.0-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -240,10 +261,10 @@ cd VirtualLive-1.1.1-linux-x64
 
 Options: `--no-cable`, `--no-launch`, `--dir DIR`. No root required.
 
-**Bonus — `.deb`** (`VirtualLive-1.1.1-linux-amd64.deb`):
+**Bonus — `.deb`** (`VirtualLive-1.2.0-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.1.1-linux-amd64.deb
+sudo apt install ./VirtualLive-1.2.0-linux-amd64.deb
 virtuallive
 ```
 
@@ -287,9 +308,15 @@ Then work through the cards:
    from a `.zip`/folder, or download it from a direct URL. Voices can be
    imported, deleted and trained (see below).
 4. **Colab accounts.** "Sign in with Google…" opens the browser; sign in with
-   **your own** Google account (Colab access required). You can add several
-   accounts — the app switches between them when one has no free T4. Accounts
-   are not part of the build.
+   **your own** Google account (Colab access required). The request asks for
+   **Colab only** — `colaboratory`, `userinfo.email` and `openid`; no Google
+   Drive, profile or cloud-platform access. You can add several accounts — the
+   app switches between them when one has no free T4. Step 5 also has a
+   read-only **Google permissions** box: it lists the three requested scopes
+   and, for the selected account, the scopes actually stored in its token,
+   flagging any legacy Drive/profile/cloud-platform grants. Use **"Reconnect
+   Google (Colab only)"** on such an account to revoke the old grant and sign
+   in again with the reduced scope set. Accounts are not part of the build.
 5. **About.** Version, GitHub link, license, app folders.
 
 Once models are installed and you are signed in to Colab, move to the Voice or
@@ -341,11 +368,15 @@ CoreML/CPU. CPU works but has higher latency.
    - **Webcam** → "Find cameras", pick a camera → "Start camera".
 4. **Compute where:** "Colab T4" (shared with the voice changer: one T4 and
    one tunnel for both) or "Local" (nothing leaves your PC).
-5. **Deep-Live-Cam look settings:** soft DLC mask, forehead mask, "Keep my
-   mouth" (mouth mask), Poisson blend, opacity, sharpness, colour matching
-   (LAB), frame interpolation (smoothness), "Face enhancement" (GFPGAN-1024,
-   faster on Colab).
-6. Results are saved to `faceswap/outputs` ("Open output folder" button). For
+5. **Deep-Live-Cam look settings** (the vendored DLC 2.2 pipeline): mask mode
+   ("DLC (soft oval)" is the default and uses the vendored DLC paste-back;
+   legacy "Soft (ours)" and "Multiband" mask modes remain selectable as a
+   fallback), forehead mask, "Keep my mouth" (mouth mask), Poisson blend,
+   opacity, sharpness, colour matching (LAB), frame interpolation (smoothness),
+   "Face enhancement" (GFPGAN-1024, faster on Colab).
+6. **Target faces:** by default the largest detected face is swapped; enable
+   "all faces" to swap every detected face. There is no face-mapping UI.
+7. Results are saved to `faceswap/outputs` ("Open output folder" button). For
    live use, enable the virtual camera so games/streams see the result as a
    webcam (OBS Virtual Camera required).
 
@@ -383,6 +414,31 @@ face size and enabled enhancements.
   (`keyring_pass.cfg`). This is a deliberate trade-off for simplicity and for
   working without a system secret store; do not share the `voice/accounts`
   folder with anyone (see [SECURITY.md](SECURITY.md)).
+- **Google permissions: Colab only.** Sign-in requests exactly
+  `https://www.googleapis.com/auth/colaboratory`,
+  `https://www.googleapis.com/auth/userinfo.email` and `openid`. Google Drive
+  (`drive.file` and every other Drive scope), `userinfo.profile` and
+  `cloud-platform` are **not** requested and are not used by VirtualLive —
+  scripts, models and voices are copied from your PC over the Colab SSH tunnel,
+  and `colab drivemount`/Drive automation is never invoked. The OAuth client
+  (client ID/secret) and the installed-app flow are `colab-cli`'s own
+  (`colab_cli/oauth_config.json`); VirtualLive only narrows the scope list and
+  uses a loopback redirect (`http://localhost:<port>/`) with PKCE and
+  `prompt=consent` (no `include_granted_scopes`). More details:
+  [PRIVACY.md](PRIVACY.md) → "Google permissions (Colab only)".
+- **Existing accounts need one reconnect to drop old Drive access.** Tokens
+  issued by earlier VirtualLive versions (and by any earlier `colab-cli`
+  sign-in) carry `drive.file` plus profile/cloud scopes. Saving a shorter scope
+  list does not change a grant Google already issued, so the Install tab shows
+  each account's stored scopes and warns when an account still has
+  Drive/legacy permissions. Click **"Reconnect Google (Colab only)"** for that
+  account: VirtualLive first revokes the old grant at Google
+  (`oauth2.googleapis.com/revoke`), then asks only for the three Colab scopes
+  (if revocation fails, nothing is changed and the old token keeps working).
+  For an account whose token is already Colab-only, revocation is skipped so a
+  working token is not invalidated (the fresh sign-in simply replaces it). You
+  can also revoke access at <https://myaccount.google.com/permissions> and sign
+  in again.
 - **Automatic reconnection (watchdog).** Colab stops T4 runtimes when idle
   (usually after 10–30 minutes) or when limits are hit. While voice is running,
   the app checks the server's `/health` and the state of the SSH tunnel and
@@ -430,12 +486,24 @@ face size and enabled enhancements.
 - Google OAuth tokens are stored locally in a plaintext keyring **without
   encryption**. Protect your account/computer; if leaked, revoke access in
   [your Google account settings](https://myaccount.google.com/permissions).
+  VirtualLive requests **Google Colab access only** (`colaboratory`,
+  `userinfo.email`, `openid`) — no Drive, profile or cloud-platform permission.
+  Old tokens that still contain Drive access are flagged in the Install tab,
+  where "Reconnect Google (Colab only)" revokes the old grant and re-authorises
+  with the reduced scope set. See [PRIVACY.md](PRIVACY.md) → "Google
+  permissions (Colab only)".
 - The app only talks to services it needs: Google Colab / Google OAuth, GitHub
   Releases (models/voices), HuggingFace and GitHub InsightFace (face models),
   vb-audio.com / existential.audio (drivers), and PyPI only while building the
   runtime.
 - Local mode does not send audio/video to the cloud (apart from downloading
   models).
+- The vendored Deep-Live-Cam code in `faceswap/dlc/` adds **no telemetry and no
+  analytics**. Its only network use is the upstream model downloader, which
+  fetches a model from HuggingFace only if that model is missing locally (models
+  are normally installed by the Install tab / Colab bootstrap). The upstream
+  NSFW content check is not exposed by VirtualLive.
+- Details: [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 ---
@@ -462,9 +530,14 @@ We prefer to be straightforward:
   them you must comply with their license. VirtualLive does not redistribute
   these models: the app downloads them from their original sources at your
   action.
-- **Deep-Live-Cam (DLC)** is **AGPL-3.0**. VirtualLive **does not include** its
-  code: the "DLC look" is an independent implementation of similar algorithms
-  (masks, blending, interpolation). See [THIRD_PARTY.md](THIRD_PARTY.md).
+- **Deep-Live-Cam (DLC)** is **AGPL-3.0** and its **processing modules are
+  vendored** in `faceswap/dlc/` (modified for VirtualLive; DLC 2.2, commit
+  `70f36094eed3e32117eefe770290be22a226e3c6`). Because of this the **combined
+  work is distributed under AGPL-3.0** from the version that first includes
+  DLC code; the legacy "DLC look" helpers in `faceswap/dlc_look.py` are
+  VirtualLive's own implementation and remain available as mask modes. See
+  [THIRD_PARTY.md](THIRD_PARTY.md), [NOTICE.md](NOTICE.md) and
+  [faceswap/dlc/README.md](faceswap/dlc/README.md).
 - **Virtual webcam** (`pyvirtualcam`, **GPL-2.0**) is an optional component;
   on Windows it requires OBS Studio (OBS Virtual Camera), on Linux OBS or
   v4l2loopback (best effort), on macOS OBS. Without it, face swap still works
@@ -494,7 +567,7 @@ runtime is downloaded automatically — python-build-standalone 3.11.18):
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip deps + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.1.1.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.2.0.exe
 ```
 
 `stage-runtime.ps1` installs dependencies in this order:
@@ -512,14 +585,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.1.1 --outdir dist
+bash packaging/linux/build.sh --version 1.2.0 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.1.1 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.2.0 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` builds Windows, Linux and macOS
@@ -609,9 +682,19 @@ log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
 
 ## License and third parties
 
-- **VirtualLive** is licensed under the **GNU General Public License v3.0**
-  ([LICENSE](LICENSE)). You may use, study, modify and redistribute the project
-  under GPL-3.0; derivative works must remain under GPL-3.0.
+- **VirtualLive** is licensed under the **GNU Affero General Public License
+  v3.0 (AGPL-3.0)** ([LICENSE](LICENSE)); see [NOTICE.md](NOTICE.md). Up to
+  and including **v1.1.1** the project was published under GPL-3.0; from
+  **v1.2.0**, the version that first includes vendored Deep-Live-Cam code, the
+  **combined work is distributed under AGPL-3.0**. You may use, study, modify and redistribute
+  it under AGPL-3.0; derivative works and network-deployed modified versions
+  must remain under AGPL-3.0 and offer their source to users.
+- The **vendored Deep-Live-Cam 2.2** modules in `faceswap/dlc/` are modified
+  upstream code under AGPL-3.0 (Copyright © hacksider and Deep-Live-Cam
+  contributors); the upstream license is kept at
+  [faceswap/dlc/LICENSE](faceswap/dlc/LICENSE), and all VirtualLive changes
+  are listed in [faceswap/dlc/README.md](faceswap/dlc/README.md). The
+  repository stays public and the full corresponding source is available.
 - Third-party components, their licenses and links are listed in
   [THIRD_PARTY.md](THIRD_PARTY.md). In short:
   - InsightFace (code — MIT; **models — non-commercial research only**);
@@ -620,7 +703,9 @@ log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
   - ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy/SciPy (BSD),
     CustomTkinter (MIT/CC0), Pillow (MIT-CMU), pyvirtualcam (**GPL-2.0**),
     sounddevice/soundfile (MIT/BSD), google-colab-cli (Apache-2.0);
-  - **Deep-Live-Cam (AGPL-3.0)** — an idea reference only, no code included;
+  - **Deep-Live-Cam 2.2 (AGPL-3.0)** — vendored processing modules
+    (`faceswap/dlc/`), modified; legacy mask modes live in `faceswap/dlc_look.py`
+    (own implementation);
   - **VB-Cable** (donationware, not bundled), **BlackHole** (GPL-3.0, not
     bundled), **PipeWire/PulseAudio** (MIT/LGPL, system components).
 - Models `contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`, `inswapper_128.onnx`,
@@ -634,6 +719,7 @@ log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
 **Links:** [Releases](https://github.com/AkitaFI/VirtualLive/releases) ·
 [Issues](https://github.com/AkitaFI/VirtualLive/issues) ·
 [Русский README](README_RU.md) · [Third parties](THIRD_PARTY.md) ·
+[License notice (AGPL-3.0)](NOTICE.md) · [Privacy](PRIVACY.md) ·
 [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) ·
 [Changelog](CHANGELOG.md)
 

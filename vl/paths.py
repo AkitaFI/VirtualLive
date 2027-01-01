@@ -22,7 +22,7 @@ import os
 import sys
 
 APP_NAME = "VirtualLive"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 APP_ID = "VirtualLive"
 APP_URL = "https://github.com/AkitaFI/VirtualLive"
 

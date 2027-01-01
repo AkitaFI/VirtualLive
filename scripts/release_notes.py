@@ -40,7 +40,8 @@ INSTALL = """## Установка
 
 - Windows-установщик собирается и проверяется локально (распаковка, ярлык, запуск приложения, вкладка «Установка», локальная конвертация).
 - Сборки macOS (arm64/x64) и Linux собираются в CI GitHub Actions; на реальных macOS/Linux они не запускались — возможны шероховатости.
-- Модели InsightFace (inswapper/buffalo_l) — только для некоммерческих исследований; VB-Cable и BlackHole не входят в установщик и скачиваются с сайтов авторов; лицензия проекта GPL-3.0.
+- Модели InsightFace (inswapper/buffalo_l) — только для некоммерческих исследований; VB-Cable и BlackHole не входят в установщик и скачиваются с сайтов авторов.
+- Лицензия проекта — **AGPL-3.0** (включает вендоренный Deep-Live-Cam 2.2 в `faceswap/dlc/`); см. `LICENSE`, `NOTICE.md`, `THIRD_PARTY.md`.
 
 Подробно: [README_RU.md]({repo}/blob/main/README_RU.md) · [README.md]({repo}/blob/main/README.md) · [MCP]({repo}/blob/main/mcp/README.md) · [CHANGELOG.md]({repo}/blob/main/CHANGELOG.md)
 """

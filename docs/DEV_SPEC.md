@@ -23,9 +23,13 @@ VirtualLive/
 │   ├── server_streaming.py, rvc_onnx.py, local_rvc_up.py, ...
 │   ├── rvc-client-rs/     # Rust-клиент (микрофон → сервер → виртуальный кабель)
 │   └── tools/login_helper.py  # OAuth вход в Google-аккаунт (loopback)
-├── faceswap/              # движок и UI замены лиц (InsightFace/inswapper, DLC-look)
+├── faceswap/              # движок и UI замены лиц (InsightFace/inswapper + DLC-пайплайн)
 │   ├── fs_tab.py          # FaceSwapTab(ctk.CTkFrame) — вкладка «Замена лиц»
 │   ├── engine.py, webcam_live.py, fs_service.py, shared_backend.py, ...
+│   ├── dlc_bridge.py      # мост к вендоренному DLC: настройка globals, фото/видео/live
+│   ├── dlc_look.py        # legacy-режимы маски (feather/multiband/insightface) + общие опции
+│   ├── dlc/               # ВЕНДОРЕННЫЙ Deep-Live-Cam 2.2 (AGPL-3.0): modules/..., LICENSE, README.md
+│   ├── dlc_bundle.zip     # бандл для Colab (НЕ в git; собирается по требованию)
 │   └── requirements*.txt  # зависимости по ОС
 ├── assets/                # иконки (virtuallive.ico / .png)
 ├── docs/                  # документация, лицензии
@@ -179,9 +183,182 @@ class FaceSwapTab(ctk.CTkFrame):   # faceswap/fs_tab.py
   hacksider/deep-live-cam), `gfpgan-1024.onnx` (HF), `buffalo_l.zip`
   (GitHub insightface model-zoo) — скачиваются вкладкой «Установка».
   `fs_bootstrap.py` уже умеет тянуть их с PC 19000; в установленной сборке они
-  лежат в `faceswap/models` и доступны по 19000 (корень = WS).
+  лежат в `faceswap/models` и доступны по 19000. **Порт 19000 — ограниченный
+  read-only файловый сервер `voice/pc_file_server.py`**: он отдаёт только
+  allowlist (скрипты рантайма, `voices.json`, файлы голосов, базовые модели,
+  DLC-бандл, данные обучения, модели замены лиц, опциональный legacy-пак) и
+  отвечает 404 на `voice/accounts/**`, `voice/winaccounts/**`, логи, кэш,
+  произвольные файлы и обходы путей (см. `SECURITY.md`).
 * Базовые модели RVC (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) — в
   релизе как `vl-base-models.zip`.
+
+### DLC (Deep-Live-Cam) в `faceswap/dlc/`
+
+С версии, впервые включающей этот код, замена лиц идёт через **настоящий
+пайплайн Deep-Live-Cam 2.2** (upstream `hacksider/Deep-Live-Cam`, коммит
+`70f36094eed3e32117eefe770290be22a226e3c6`, AGPL-3.0), вендоренный в
+`faceswap/dlc/` и доработанный для VirtualLive. Сам VirtualLive (весь
+combined work) с этого момента распространяется под **AGPL-3.0**; см.
+корневой `LICENSE`, `NOTICE.md`, `THIRD_PARTY.md` и `faceswap/dlc/README.md`.
+
+**Раскладка.**
+
+```
+faceswap/dlc/
+├── LICENSE                 # AGPL-3.0 upstream (байт-в-байт)
+├── README.md               # атрибуция, список изменений VirtualLive
+├── __init__.py
+└── modules/                # upstream modules/* (без UI/CLI/metadata/tests)
+    ├── face_analyser.py, face_swapper.py*, face_enhancer.py*, face_masking.py*,
+    │   live_face_tracker.py, model_downloader.py, utilities.py,
+    │   gpu_processing.py, onnx_optimize.py, platform_info.py,
+    │   cluster_analysis.py, globals.py, paths.py, core.py (шим), typing.py
+    └── processors/frame/   # core.py, face_swapper.py, face_enhancer.py,
+                            # face_masking.py, _face_blend.py, _onnx_enhancer.py
+```
+
+\* `face_swapper`/`face_enhancer`/`face_masking` фактически лежат в
+`modules/processors/frame/`. Не вендорятся: PySide6-UI (`ui.py`, `ui.json`),
+upstream `core.py` (CLI/GUI), `run.py`, `metadata.py`, `capturer.py`,
+`video_capture.py`, `predicter.py`, `tests/`, локали/медиа/модели.
+
+**Ключевые изменения VirtualLive** (полный список — `faceswap/dlc/README.md`):
+- `modules.*` → `dlc.modules.*`; `faceswap/` должен быть в `sys.path`
+  (это делает `dlc_bridge.py`).
+- `dlc/modules/paths.py`: `MODELS_DIR` = `<faceswap>/models`
+  (`VL_FS_MODELS`/`FS_MODELS`), `set_models_dir()`; `ffmpeg_exe()` =
+  `imageio-ffmpeg` (затем `PATH`); `ffprobe_exe()` — только системный или
+  `None`; `set_temp_root()` — временные файлы DLC не рядом с видео
+  пользователя. `utilities.py` и `processors/frame/core.py` используют
+  `ffmpeg_exe()`; `detect_fps`, `get_video_duration`,
+  `get_video_dimensions`, `estimate_frame_count` при отсутствии `ffprobe`
+  падают обратно на OpenCV (`cv2.VideoCapture`).
+- `dlc/modules/core.py` — минимальный шим: `update_status(message, scope)` +
+  `set_listener(callback)` (вызывается из `dlc_bridge.configure(log=...)`);
+  upstream CLI/UI не вендорится.
+- `cluster_analysis.py`: `sklearn.cluster.KMeans` импортируется опционально
+  (sklearn в runtime нет; нужен только для multi-face mapping, который
+  VirtualLive не показывает).
+- `face_analyser.py`: `buffalo_l` читается из `<faceswap>/models/buffalo_l`
+  (плоская раскладка; fallback `<models>/insightface/models/buffalo_l`), без
+  скачивания в `~/.insightface`; при 0 лиц на пороге 0.5 — повтор на
+  `fallback_det_thresh` (0.2).
+- `globals.py`: добавлены `mask_blur_kernel`, `face_mask_blur`,
+  `eyes_mask_size`, `eyebrows_mask_size`, `det_thresh`, `fallback_det_thresh`.
+- `processors/frame/core.py`: у `process_video_in_memory` появились
+  `source_face`, `target_picker`, `progress_cb`, `cancel_event`,
+  `pipeline_detect` (на DirectML детектор не запускается в отдельном потоке).
+- GPEN-BFR, NSFW-фильтр и `map_faces` **не используются** (мёртвые ветки
+  upstream остались; `dlc_bridge.configure()` принудительно выставляет
+  `map_faces = False`, `nsfw_filter = False`); используются только inswapper +
+  GFPGAN-1024.
+
+**`faceswap/dlc_bridge.py` — точка интеграции.** Модуль импортирует
+`dlc.modules.*` лениво (только при `mask_mode == "dlc"`), добавляет
+`faceswap/` в `sys.path` и является **единственным** местом, которое пишет в
+`dlc.modules.globals`:
+- `configure(providers=..., models_dir=..., det_size=..., temp_root=..., log=...)`
+  — провайдеры ONNX Runtime (из `engine.pick_providers()`), `set_models_dir`,
+  `face_swapper.models_dir` / `face_enhancer.models_dir`, сброс кэшей при
+  смене модели/провайдеров/`det_size`, `map_faces=False`, `nsfw_filter=False`,
+  `keep_fps/keep_audio`, `video_encoder="libx264"`, `video_quality=20`,
+  `log_level="error"`, `headless=True`; возвращает эффективный список
+  провайдеров.
+- `apply_options(look, which)` — маппинг `LookOptions` из UI: `mask_mode`,
+  `forehead_height`, `mouth_mask`, `mouth_mask_size`, `poisson_blend`,
+  `opacity`, `sharpness`, `interpolation`, `interpolation_weight`, `enhancer`;
+  `which="largest"|"all"` → `globals.many_faces`.
+- `is_dlc_look(look)` — `True` для `mask_mode == "dlc"` (или `None`); иначе
+  запрос уходит в legacy `dlc_look.py`.
+- `source_faces` / `target_faces` / `prepare_for_source` / `ensure_landmarks` —
+  детекция через DLC `face_analyser`, сортировка **по размеру лица**
+  (`_sort_largest`), выбор крупнейшего (или всех), привязка `landmark_2d_106`
+  при необходимости.
+- `swap_photo(src, dst, out, which, det_size, face_index, look, enhancer,
+  providers, models_dir, progress_cb, log)` → число заменённых лиц: DLC
+  `swap_face` + `face_enhancer.enhance_face` (GFPGAN), запись
+  `imwrite_unicode`.
+- `swap_video(src, target, out, ..., cancel_event, temp_root, ...)` →
+  `(ok, frames)`: DLC `process_video_in_memory` (FFmpeg-пайпы decode →
+  swap → encode в памяти), затем `finalize_output` (аудио/тайминг); отмена
+  через `cancel_event` → `dlc_bridge.Cancelled`.
+- Live: `create_async_swapper()` (`face_swapper.AsyncLiveSwapper`),
+  `live_swap`, `async_live_swap`, `paste_result`, `post_process`
+  (резкость + временная интерполяция), `enhance_live`,
+  `reset_live_state()` (сброс `PREVIOUS_FRAME_RESULT`).
+- `engine.py`, `webcam_live.py` и `fs_service.py` сохраняют свой публичный API
+  (`LookOptions`, `SwapResult`, `FaceSwapEngine`) и при `is_dlc_look(look)`
+  вызывают bridge; при legacy-режимах — прежний код `dlc_look.py` /
+  `blending.py`.
+
+**Legacy fallback (`faceswap/dlc_look.py`).** Собственная реализация
+VirtualLive (не код DLC) остаётся для режимов маски **кроме `"dlc"`**:
+`feather` («Мягкая (наша)»), `multiband` («Мультибэнд (наша)»),
+`insightface` (классическая вклейка insightface; в меню UI не выведена, но
+принимается API и smoke-тестами). В UI это пункты меню маски
+(`fs_tab.py::_mask_mode`); по умолчанию — «DLC (мягкий овал)» → `dlc` →
+bridge. `dlc_look.py` также хранит общие `LookOptions` / `to_look_options`
+для UI и сервиса и используется fs_service/engine/webcam как запасной путь,
+если DLC-пайплайн недоступен.
+
+**Модели.** Всегда `faceswap/models` (переопределение `VL_FS_MODELS` /
+`FS_MODELS`): `inswapper_128.onnx` (или `inswapper_128_fp16.onnx`),
+`buffalo_l/` (плоско: `det_10g.onnx`, `w600k_r50.onnx`, `2d106det.onnx`, ...),
+опционально `gfpgan-1024.onnx`. В репозиторий/сборку **не входят**; ставятся
+вкладкой «Установка» (`vl/catalog.py` → HuggingFace `hacksider/deep-live-cam`
+для inswapper/gfpgan, GitHub InsightFace model-zoo для `buffalo_l.zip`),
+скачиваются с ПК в Colab через `fs_bootstrap.py --pull-models`. DLC
+`model_downloader.ensure_model()` — только запасной путь, если файла нет
+локально (HuggingFace, TLS через certifi); `ensure_insightface_pack()` кладёт
+`buffalo_l` в `<models>/buffalo_l`, а не в `~/.insightface`.
+
+**Colab-бандл.** `voice/colab_runtime.py::ensure_fs_bundle()` (по требованию)
+собирает `faceswap/dlc_bundle.zip` (gitignored, кэшируется) из
+`faceswap/dlc_bridge.py`, `faceswap/dlc/__init__.py`, `faceswap/dlc/LICENSE`,
+`faceswap/dlc/README.md` и всех `faceswap/dlc/modules/**/*.py` (без
+`__pycache__`/`.pyc`, моделей и личных данных) и добавляет его в
+`FS_RUNTIME_ITEMS` для отправки на рантайм пользователя. Остальные файлы
+сервиса (`fs_service.py`, `dlc_look.py`, `blending.py`, `fs_bootstrap.py`)
+пушатся отдельными элементами. На рантайме `voice/fs_bootstrap.py::
+ensure_dlc_bundle()` скачивает `faceswap/dlc_bundle.zip` с ПК (19000),
+проверяет, что в архиве только `dlc_bridge.py` и `dlc/**` (zip-slip guard), и
+атомарно распаковывает в `/content/faceswap/` (итог:
+`/content/faceswap/dlc_bridge.py` + `/content/faceswap/dlc/modules/...`, со
+стампом `.dlc_bundle.stamp` и очисткой старых `__pycache__`); если бандл
+недоступен — печатает `FS_DLC_BUNDLE_MISSING` и сервис продолжает работать в
+legacy-режиме `dlc_look`. Затем `fs_bootstrap.py` поднимает `fs_service.py
+:8766` с `--root /content/faceswap --models /content/faceswap/models`. Модели
+в бандл не входят — их по-прежнему тянет `fs_bootstrap.py --pull-models` с ПК
+(19000) или они уже лежат на рантайме. `dlc_bundle.zip` в git не хранится
+(`.gitignore`, `*.zip`); в установленную сборку не кладётся и создаётся на
+месте.
+
+**Лицензирование и обязанности контрибьюторов (AGPL-3.0).**
+- Совокупная работа (VirtualLive + `faceswap/dlc/`) распространяется под
+  **AGPL-3.0**: корневой `LICENSE` — полный текст AGPL-3.0 (идентичен
+  `faceswap/dlc/LICENSE`), `NOTICE.md` — происхождение и переход GPL-3.0 →
+  AGPL-3.0 (старые релизы ≤ v1.1.1 остаются под GPL-3.0), `THIRD_PARTY.md` —
+  третьи стороны и модели. Репозиторий публичный, исходники доступны; при
+  распространении сборок/изменённых версий нужно предоставлять исходный код
+  (в т.ч. §13 AGPL для сетевых версий).
+- `faceswap/dlc/` — **вендоренный upstream**: не переписывать без причины,
+  сохранять `faceswap/dlc/LICENSE` и уведомления об авторстве, фиксировать
+  upstream-коммит и все локальные изменения в `faceswap/dlc/README.md`
+  (AGPL §5 — помечать изменённые файлы, комментарии "Local modification
+  (VirtualLive)").
+- **Не добавлять** код/ассеты, несовместимые с AGPL-3.0 (проприетарный,
+  non-commercial-only, GPL-2.0-only без проверки совместимости и т.п.);
+  новые сторонние компоненты/модели — в `THIRD_PARTY.md` с происхождением и
+  лицензией. Не копировать в свои файлы код из DLC/других AGPL-проектов;
+  независимые реализации (как legacy `dlc_look.py`) — можно, если написаны с
+  нуля.
+- **Модели не входят** в репозиторий и не покрыты AGPL-3.0: `inswapper_128`,
+  `buffalo_l`, `gfpgan-1024` — некоммерческие исследовательские модели
+  InsightFace; не коммитить их, не класть в бандл/сборку.
+- Обновление upstream: скопировать изменённые `modules/*`, заново применить
+  патчи из `faceswap/dlc/README.md`, обновить коммит в README/THIRD_PARTY/
+  CHANGELOG, прогнать smoke-тесты `faceswap/tools/`. Security-фиксы upstream
+  могут требовать ручного бэкпорта (см. `SECURITY.md`).
 
 ### Вкладка «Установка» (`vl/install_tab.py` + `vl/installer.py`)
 
@@ -256,7 +433,7 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
 ### Каталог (`vl/catalog.py`)
 
 * `VOICE_CATALOG`: список словарей `{id, name, description, url, size, sha256,
-  filename}` — демо-голос из релиза (`.../releases/download/v1.1.1/voice-demo.zip`).
+  filename}` — демо-голос из релиза (`.../releases/download/v1.2.0/voice-demo.zip`).
 * `BASE_MODELS_URL` / `BASE_MODELS_ZIP` (`.../vl-base-models.zip`), ожидаемые
   имена файлов.
 * `FS_MODEL_URLS`: словарь `{filename: (url, size)}` для inswapper/gfpgan/buffalo.
@@ -332,9 +509,9 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   Windows-раннер может собрать Inno (choco install innosetup / или ISCC уже
   есть? GitHub windows-latest имеет Inno Setup? Обычно нет; `choco install
   innosetup -y`). Локально Inno 6 из Antigravity — для теста.
-* Релиз `v1.1.1` ассеты: `VirtualLive-Setup-1.1.1.exe`,
-  `VirtualLive-1.1.1-linux-x64.tar.gz`, `VirtualLive-1.1.1-linux-amd64.deb`,
-  `VirtualLive-1.1.1-macos-arm64.dmg`, `VirtualLive-1.1.1-macos-x64.dmg` (если
+* Релиз `v1.2.0` ассеты: `VirtualLive-Setup-1.2.0.exe`,
+  `VirtualLive-1.2.0-linux-x64.tar.gz`, `VirtualLive-1.2.0-linux-amd64.deb`,
+  `VirtualLive-1.2.0-macos-arm64.dmg`, `VirtualLive-1.2.0-macos-x64.dmg` (если
   соберётся), `vl-base-models.zip`, `voice-demo.zip`, `SHA256SUMS.txt`.
 
 ### Локализация и брендинг
@@ -348,17 +525,24 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   что это, возможности, установка Windows/macOS/Linux, требования (Colab
   аккаунт, GPU), первый запуск (вкладка «Установка»), драйверы, приватность и
   безопасность (нет ключей/аккаунтов/голосов в репо; свои аккаунты; токены
-  локально), лицензия и третьи стороны (VB-Cable, BlackHole, PipeWire, DLC
-  AGPL, InsightFace, RVC/ContentVec/RMVPE), ограничения и честность
-  (macOS/Linux собраны CI, проверены базово; Windows проверен).
-* `LICENSE` (GPL-3.0 — уже применён GitHub), `THIRD_PARTY.md`, `SECURITY.md`,
-  `CONTRIBUTING.md` (кратко), `.gitignore` (уже есть, расширить).
+  локально), лицензия и третьи стороны (VB-Cable, BlackHole, PipeWire,
+  вендоренный DLC 2.2 под AGPL-3.0 + legacy-режимы маски, InsightFace,
+  RVC/ContentVec/RMVPE), ограничения и честность (macOS/Linux собраны CI,
+  проверены базово; Windows проверен).
+* `LICENSE` — **AGPL-3.0** (полный текст, идентичен `faceswap/dlc/LICENSE`;
+  ранее был GPL-3.0), `NOTICE.md` (происхождение DLC, переход GPL-3.0 →
+  AGPL-3.0, модели не входят), `THIRD_PARTY.md`, `PRIVACY.md`, `SECURITY.md`,
+  `CONTRIBUTING.md` (кратко), `.gitignore` (уже есть, расширить; включает
+  `faceswap/dlc_bundle.zip`). В README и THIRD_PARTY — явно указывать, что
+  замена лиц использует вендоренный Deep-Live-Cam 2.2 (AGPL-3.0), а старые
+  формулировки «только идеи / код не включён» недопустимы.
 
 ## Что нельзя коммитить
 
 Ключи/токены, `voice/accounts`, `voice/voices/<id>` (кроме `voices.json`),
 `faceswap/models`, `cloud-pack`, `runtime`, `logs`, `cache`, `*.exe`/`*.zip`
-артефакты, `faceswap/samples` (личные фото), `faceswap/outputs`, все
-персональные пути/емейлы/имена (`AkitaFI` — только в URL репозитория и
-ссылках; `<USERPROFILE>`, `<email>`, `<speaker>`, `rvc_voice` как жёстко
-зашитый id — убрать/обобщить; `tmpfiles.org`-ссылки — убрать).
+артефакты, `faceswap/samples` (личные фото), `faceswap/outputs`,
+`faceswap/dlc_bundle.zip` (собирается по требованию), все персональные
+пути/емейлы/имена (`AkitaFI` — только в URL репозитория и ссылках;
+`<USERPROFILE>`, `<email>`, `<speaker>`, `rvc_voice` как жёстко зашитый id —
+убрать/обобщить; `tmpfiles.org`-ссылки — убрать).

@@ -135,7 +135,7 @@ DSH подключает MCP-серверы через `@deepseek-ai/dsh-mcp-cli
 * Поддерживаются `initialize` (эхо запрошенной версии из `2025-11-25`, `2025-06-18`, `2025-03-26`,
   `2024-11-05`, `2024-10-07`; иначе `2025-03-26`), `notifications/initialized`, `ping`, `tools/list`,
   `tools/call`; неизвестный метод → `-32601`; некорректные параметры → `-32602`.
-* `serverInfo`: `{"name": "virtuallive", "version": "1.1.1"}`, `capabilities.tools`.
+* `serverInfo`: `{"name": "virtuallive", "version": "1.2.0"}`, `capabilities.tools`.
 * Вся диагностика — в **stderr**; stdout занят только протоколом.
 * `tools/call` синхронный (один запрос за раз): первый вызов с новым голосом загружает модель.
 * Попробовать без клиента:
@@ -343,7 +343,8 @@ C:\Users\<вы>\AppData\Local\Programs\Python\Python311\python.exe mcp\example_c
   обучение). Используйте только голоса, на которые у вас есть право/согласие диктора; не выдавайте
   синтезированную речь за реального человека и не нарушайте закон о персональных данных/голосовых правах.
   Проект не публикует и не распространяет голоса пользователей.
-* Код VirtualLive распространяется под **GPL-3.0** (см. корневой `LICENSE`); MCP-сервер — часть проекта.
+* Код VirtualLive распространяется под **AGPL-3.0** (см. корневой `LICENSE` и `NOTICE.md`;
+  проект включает вендоренный Deep-Live-Cam 2.2 в `faceswap/dlc/`); MCP-сервер — часть проекта.
   Сторонние компоненты: RVC / ContentVec / RMVPE / HiFi-GAN, `onnxruntime` (MIT), `soundfile`/libsndfile
   (LGPL), `sounddevice`/PortAudio (MIT), `scipy`/`numpy` (BSD), `imageio-ffmpeg`/FFmpeg (LGPL/GPL по
   сборке), Windows SAPI (системный компонент). Подробнее — в корневом `THIRD_PARTY.md`.
@@ -450,7 +451,7 @@ voices live elsewhere.
 Any other MCP client: stdio, newline-delimited JSON-RPC 2.0; supports `initialize` (echoes a requested
 version from `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, `2024-10-07`, else `2025-03-26`),
 `notifications/initialized`, `ping`, `tools/list`, `tools/call`; unknown method → `-32601`; bad params →
-`-32602`; `serverInfo` = `{"name": "virtuallive", "version": "1.1.1"}`; all logs go to stderr.
+`-32602`; `serverInfo` = `{"name": "virtuallive", "version": "1.2.0"}`; all logs go to stderr.
 
 ### Tools
 
@@ -498,6 +499,7 @@ Examples: "озвучь текст: Привет, как дела? голосо�
   model load — raise the client's tool-call timeout.
 * **Privacy/licensing**: everything is local (only `127.0.0.1` calls to an already-running local RVC
   server). Voices are user-installed: use only voices you have the right/consent to use, never impersonate
-  real people, and respect voice/personal-data law. The project ships no user voices. Code is GPL-3.0 (see
-  root `LICENSE`); see `THIRD_PARTY.md` for RVC/ContentVec/RMVPE/HiFi-GAN, onnxruntime, soundfile,
-  sounddevice, scipy/numpy, imageio-ffmpeg/FFmpeg and Windows SAPI.
+  real people, and respect voice/personal-data law. The project ships no user voices. Code is AGPL-3.0 (see
+  root `LICENSE` and `NOTICE.md`); the project includes vendored Deep-Live-Cam 2.2 in `faceswap/dlc/`. See
+  `THIRD_PARTY.md` for RVC/ContentVec/RMVPE/HiFi-GAN, onnxruntime, soundfile, sounddevice,
+  scipy/numpy, imageio-ffmpeg/FFmpeg and Windows SAPI.

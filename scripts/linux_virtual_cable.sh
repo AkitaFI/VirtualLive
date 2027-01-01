@@ -30,19 +30,26 @@ PULSE_PA="${XDG_CONFIG_HOME:-$HOME/.config}/pulse/default.pa"
 mkdir -p "$CONF_DIR" "$AUTOSTART_DIR"
 
 # 1) Persistent PipeWire null-sink (same content the app writes).
+#    media.class = "Audio/Sink": on PipeWire 1.6 / WirePlumber an "Audio/Duplex"
+#    node is not exposed as a selectable sink/source.  A sink also creates the
+#    "VirtualLive_Cable.monitor" source that games / Discord record from.
 cat > "$CONF" <<'EOF'
 # VirtualLive virtual audio cable (PipeWire). Created by VirtualLive.
-# Output device "VirtualLive_Cable" is used by VirtualLive for the converted
-# voice; pick "VirtualLive_Cable" (monitor) as the microphone in games/Discord.
+# Output device "VirtualLive_Cable" is used by VirtualLive for the converted voice;
+# pick "VirtualLive_Cable" (monitor) as the microphone in games / Discord.
+# media.class = "Audio/Sink" (not "Audio/Duplex": PipeWire 1.6 / WirePlumber does
+# not expose a Duplex node as a selectable sink/source).  A sink also creates the
+# "VirtualLive_Cable.monitor" source that games / Discord record from.
 context.objects = [
     { factory = adapter
       args = {
           factory.name     = support.null-audio-sink
           node.name        = "VirtualLive_Cable"
           node.description = "VirtualLive Virtual Cable"
-          media.class      = "Audio/Duplex"
-          object.linger    = true
+          media.class      = "Audio/Sink"
+          audio.channels   = 2
           audio.position   = [ FL FR ]
+          object.linger    = true
           monitor.channel-volumes = true
       }
     }
@@ -74,25 +81,67 @@ NoDisplay=true
 EOF
 say "Written $AUTOSTART"
 
-# 4) Apply now: try pactl directly, then restart PipeWire user services.
-if command -v pactl >/dev/null 2>&1; then
-    if pactl list short sinks 2>/dev/null | grep -q "$CABLE_NAME"; then
-        say "Cable already visible in pactl."
-    else
-        pactl load-module module-null-sink "sink_name=$CABLE_NAME" "sink_properties=device.description=$CABLE_NAME" >/dev/null 2>&1 \
-            && say "Loaded null-sink via pactl." || warn "pactl load-module failed (will retry via PipeWire reload)."
+cable_visible() {
+    # pactl lists the node name (VirtualLive_Cable); wpctl shows the node
+    # description ("VirtualLive Virtual Cable") plus the node name in some
+    # versions, so accept either form.
+    if command -v pactl >/dev/null 2>&1 && pactl list short sinks 2>/dev/null \
+            | grep -Eq "$CABLE_NAME|VirtualLive Virtual Cable"; then
+        return 0
+    fi
+    if command -v wpctl >/dev/null 2>&1 && XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+            wpctl status 2>/dev/null | grep -Eq "$CABLE_NAME|VirtualLive Virtual Cable"; then
+        return 0
+    fi
+    return 1
+}
+
+# 4) Apply now.  Reload/restart the user PipeWire services first so the config
+#    sink is created; do not blindly load a second null-sink module (that
+#    duplicates VirtualLive_Cable when the config is already active).
+if cable_visible; then
+    say "Cable already visible."
+else
+    reloaded=0
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl --user restart pipewire pipewire-pulse wireplumber >/dev/null 2>&1; then
+            reloaded=1
+            say "Restarted user PipeWire services."
+        fi
+    fi
+    if [ "$reloaded" != "1" ]; then
+        # No user systemd bus: stop and relaunch the daemons (SIGHUP is not a
+        # live reload — PipeWire 1.6 exits on SIGHUP).
+        for proc in pipewire-pulse wireplumber pipewire; do
+            pkill -x "$proc" >/dev/null 2>&1 || true
+        done
+        sleep 1
+        for proc in pipewire wireplumber pipewire-pulse; do
+            if command -v "$proc" >/dev/null 2>&1; then
+                nohup "$proc" >/dev/null 2>&1 &
+                disown 2>/dev/null || true
+            fi
+        done
+        say "Restarted PipeWire daemons directly (best effort)."
+    fi
+    # WirePlumber may take a moment to publish the node after a restart.
+    tries=0
+    while [ "$tries" -lt 6 ] && ! cable_visible; do
+        sleep 1
+        tries=$((tries + 1))
+    done
+    if command -v pactl >/dev/null 2>&1 && ! cable_visible; then
+        # PulseAudio-only session (no PipeWire config loading): load once.
+        pactl load-module module-null-sink "sink_name=$CABLE_NAME" \
+            "sink_properties=device.description=$CABLE_NAME" >/dev/null 2>&1 \
+            && say "Loaded null-sink via pactl." \
+            || warn "pactl load-module failed (config is still written for PipeWire/PulseAudio)."
+        sleep 1
     fi
 fi
 
-if command -v systemctl >/dev/null 2>&1; then
-    for svc in pipewire-pulse pipewire wireplumber; do
-        systemctl --user restart "$svc" >/dev/null 2>&1 || true
-    done
-    say "Restarted user PipeWire services (best effort)."
-fi
-
 # 5) Verify.
-if command -v pactl >/dev/null 2>&1 && pactl list short sinks 2>/dev/null | grep -q "$CABLE_NAME"; then
+if cable_visible; then
     say "OK: virtual cable '$CABLE_NAME' is available."
     say "  VirtualLive: output device = $CABLE_NAME"
     say "  Game/Discord: microphone   = $CABLE_NAME (monitor)"

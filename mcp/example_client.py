@@ -118,7 +118,7 @@ class McpClient:
         self._write({"jsonrpc": "2.0", "method": method, "params": params or {}})
 
     # ---- MCP helpers ----
-    def initialize(self, protocol="2025-03-26", client_name="virtuallive-example-client", client_version="1.1.1"):
+    def initialize(self, protocol="2025-03-26", client_name="virtuallive-example-client", client_version="1.2.0"):
         res = self.request("initialize", {
             "protocolVersion": protocol,
             "capabilities": {},

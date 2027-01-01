@@ -12,6 +12,7 @@ import os
 import shutil
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from typing import Callable, Optional
@@ -209,6 +210,14 @@ def download(url: str, dest: str, *, expected_size: Optional[int] = None,
     """Download *url* to *dest* (resumable, verified, cancellable)."""
     dest = os.path.abspath(dest)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
+    # Only http(s): urllib would otherwise accept file:// (local file read via a
+    # pasted "URL") or ftp://.  Catalog URLs and the release CDN are https.
+    try:
+        _scheme = urllib.parse.urlparse(str(url)).scheme.lower()
+    except Exception:  # noqa: BLE001
+        _scheme = ""
+    if _scheme not in ("http", "https"):
+        raise DownloadError("неподдерживаемая ссылка (нужен http/https): %s" % url)
     if same_file(dest, expected_size, expected_sha256):
         _emit(progress, expected_size or os.path.getsize(dest), expected_size)
         return dest

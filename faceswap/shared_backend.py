@@ -264,6 +264,17 @@ class SharedColabBackend:
         if fs and (fs.get("ready") or fs.get("loaded")):
             self._fs_ready = True
             return True, "ready"
+        # Make sure the PC-side static server (19000) is up and the DLC bundle
+        # zip is built so fs_bootstrap can pull the real Deep-Live-Cam pipeline
+        # (best effort: it degrades to the legacy dlc_look path when missing).
+        try:
+            wc.ensure_file_servers(log=self.log)
+        except Exception as exc:  # noqa: BLE001
+            self.log("файловый сервер 19000: %r" % (exc,))
+        try:
+            wc.ensure_fs_bundle(log=self.log)
+        except Exception as exc:  # noqa: BLE001
+            self.log("DLC bundle: %r" % (exc,))
         # Ask the runtime to start/attach the face-swap service (pulls sources
         # from the PC if needed; models are pulled lazily by the service).
         self.progress_cb(0.06, "Подключаю сервис замены лиц к общему T4…")

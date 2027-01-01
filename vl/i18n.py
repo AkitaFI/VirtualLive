@@ -224,11 +224,12 @@ TEXTS: dict[str, tuple[str, str]] = {
     "install.refresh_list": ("↻  Refresh list", "↻  Обновить список"),
     "install.open_colab": ("Open Google Colab ↗", "Открыть Google Colab ↗"),
     "install.about_text": (
-        "VirtualLive {version} — open-source project (GPL-3.0). Voice: RVC v2 (ONNX), Colab T4 or local GPU. "
-        "Face swap: InsightFace inswapper + DLC-compatible look. Repository: {url}",
-        "VirtualLive {version} — открытый проект (GPL-3.0). Голос: RVC v2 (ONNX), Colab T4 или "
-        "локальная GPU. Замена лиц: InsightFace inswapper + DLC-совместимый вид. "
-        "Репозиторий: {url}",
+        "VirtualLive {version} — open-source project (AGPL-3.0, includes vendored Deep-Live-Cam 2.2). "
+        "Voice: RVC v2 (ONNX), Colab T4 or local GPU. Face swap: Deep-Live-Cam pipeline "
+        "(InsightFace inswapper + buffalo_l). Repository: {url}",
+        "VirtualLive {version} — открытый проект (AGPL-3.0, включает вендоренный Deep-Live-Cam 2.2). "
+        "Голос: RVC v2 (ONNX), Colab T4 или локальная GPU. Замена лиц: пайплайн Deep-Live-Cam "
+        "(InsightFace inswapper + buffalo_l). Репозиторий: {url}",
     ),
     "install.open_app_dir": ("Open app folder", "Открыть папку приложения"),
     "install.open_voices_dir": ("Open voices folder", "Открыть папку голосов"),
@@ -797,9 +798,9 @@ RU_EN: dict[str, str] = {
     "Где считать": "Where to run",
     "Улучшение лица": "Face enhancement",
     "GFPGAN-1024 (на Colab — быстро)": "GFPGAN-1024 (fast on Colab)",
-    "Внешний вид (как Deep-Live-Cam)": "Look (like Deep-Live-Cam)",
-    "Маска, лоб, рот, Poisson, прозрачность и резкость — те же приёмы, что в DLC.":
-        "Mask, forehead, mouth, Poisson, opacity and sharpness — the same techniques as in DLC.",
+    "Внешний вид (Deep-Live-Cam)": "Look (Deep-Live-Cam)",
+    "Настоящий пайплайн Deep-Live-Cam: маска, лоб, рот, Poisson, прозрачность и резкость.":
+        "The real Deep-Live-Cam pipeline: mask, forehead, mouth, Poisson, opacity and sharpness.",
     "Маска вклейки": "Paste mask",
     "DLC (мягкий овал)": "DLC (soft oval)",
     "Мягкая (наша)": "Soft (ours)",

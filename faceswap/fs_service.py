@@ -243,6 +243,7 @@ class Service:
         self.enhancer_loaded = False
         self.enhancer_failed = False
         self._load_enhancer_wanted = False
+        self._dlc_bridge = None  # lazy: dlc_bridge module, False = unavailable
 
         self._jobs = {}
         self._jobs_order = []
@@ -371,6 +372,29 @@ class Service:
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("insightface не установлен: %r" % (exc,))
 
+    def _ensure_dlc_deps(self) -> None:
+        """Install the extra Python packages the vendored DLC modules import.
+
+        DLC needs certifi + tqdm (small, pure Python).  cv2/numpy/onnxruntime/
+        insightface are already required by the service; ffmpeg comes from
+        imageio-ffmpeg (or system ffmpeg) and is checked separately.
+        """
+        missing = []
+        import importlib.util
+        for mod, pkg in (("certifi", "certifi"), ("tqdm", "tqdm")):
+            if importlib.util.find_spec(mod) is None:
+                missing.append(pkg)
+        if not missing:
+            return
+        _log("DLC deps missing (%s) - pip install…" % ", ".join(missing))
+        try:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", *missing],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+                               **_subprocess_kwargs())
+            _log("pip DLC deps rc=%s" % r.returncode)
+        except Exception as exc:  # noqa: BLE001
+            _log("pip DLC deps failed: %r" % (exc,))
+
     def _load_sync(self, need_enhancer: bool = False) -> tuple[bool, str]:
         with self._load_lock:
             if self.loaded:
@@ -384,6 +408,7 @@ class Service:
             t0 = time.time()
             try:
                 self._ensure_insightface()
+                self._ensure_dlc_deps()
                 self.installed = True
                 self._ensure_models(need_enhancer)
                 import insightface
@@ -405,6 +430,17 @@ class Service:
                 self.app = app
                 self.swapper = swapper
                 self.loaded = True
+                self._dlc_bridge = None  # re-init the DLC bridge with the loaded models
+                # Initialise the real Deep-Live-Cam pipeline (when the bundle is
+                # present) so /health can report it; failures degrade to legacy.
+                try:
+                    bridge = self._dlc()
+                    if bridge is not None:
+                        _log("DLC pipeline ready (vendored Deep-Live-Cam)")
+                    else:
+                        _log("DLC pipeline unavailable; legacy dlc_look will be used")
+                except Exception as exc:  # noqa: BLE001
+                    _log("DLC init failed: %r" % (exc,))
                 if need_enhancer:
                     self._load_enhancer()
                 self.loading = False
@@ -617,6 +653,62 @@ class Service:
             opts.enhance = False
         return opts, look_needs_landmarks(opts)
 
+    def _dlc(self):
+        """The vendored Deep-Live-Cam bridge, or None when unavailable.
+
+        The bridge shares the service's already-loaded FaceAnalysis + inswapper
+        so the DLC pipeline does not load a second copy of the models on T4.
+        """
+        if getattr(self, "_dlc_bridge", None) is not None:
+            return self._dlc_bridge
+        try:
+            import dlc_bridge
+        except Exception as exc:  # noqa: BLE001 - legacy fallback is valid
+            _log("dlc_bridge unavailable (%r); using legacy dlc_look" % (exc,))
+            self._dlc_bridge = False
+            return None
+        try:
+            dlc_bridge.configure(
+                providers=self.providers,
+                models_dir=self.models_dir,
+                det_size=640,
+                temp_root=self.work_dir,
+                log=_log,
+            )
+            if self.app is not None and self.swapper is not None:
+                dlc_bridge.share_resources(self.app, self.swapper)
+            self._dlc_bridge = dlc_bridge
+            return dlc_bridge
+        except Exception as exc:  # noqa: BLE001
+            _log("dlc_bridge configure failed (%r); using legacy dlc_look" % (exc,))
+            self._dlc_bridge = False
+            return None
+
+    def _dlc_for(self, look):
+        """(bridge, use_dlc) for this job's look options."""
+        if not self._dlc_use(look):
+            return None, False
+        bridge = self._dlc()
+        return bridge, bridge is not None
+
+    @staticmethod
+    def _dlc_use(look) -> bool:
+        try:
+            import dlc_bridge
+            return bool(dlc_bridge.is_dlc_look(look))
+        except Exception:
+            return False
+
+    def _dlc_enhance(self, out, faces):
+        """GFPGAN via the DLC enhancer (falls back to legacy FaceEnhancer)."""
+        bridge = self._dlc()
+        if bridge is not None and bridge.enhance_face is not None:
+            try:
+                return bridge.enhance_face(out, faces)
+            except Exception as exc:  # noqa: BLE001
+                _log("DLC enhancer failed: %r" % (exc,))
+        return self._apply_enhancer(out, faces)
+
     def _attach_landmarks(self, img, faces, look) -> None:
         if not faces:
             return
@@ -725,20 +817,37 @@ class Service:
         which = str(job.get("which") or "largest").lower()
         targets = faces if which == "all" else [faces[0]]
         look, needs_lm = self._look(job)
-        if needs_lm:
-            self._attach_landmarks(dst_img, targets, look)
-        self._check(rec)
+        bridge, use_dlc = self._dlc_for(look)
         out = dst_img
-        original = dst_img.copy() if len(targets) > 1 else dst_img
-        for i, f in enumerate(targets):
+        if use_dlc:
+            # Real Deep-Live-Cam pipeline: DLC swap + paste-back (+ GFPGAN).
+            self._set_progress(rec, 0.30, "Замена лиц (DLC-пайплайн)…")
             self._check(rec)
-            out = swap_with_look(out, self.swapper, source_face, f, look,
-                                 original_frame=original)
-            self._set_progress(rec, 0.15 + 0.65 * (i + 1) / max(1, len(targets)),
-                               "Замена лица %d/%d…" % (i + 1, len(targets)))
+            try:
+                out = bridge.swap_faces(
+                    dst_img, source_face, targets, look,
+                    enhancer=False,
+                )
+            except Exception as exc:  # noqa: BLE001
+                _log("DLC photo failed (%r); falling back to legacy dlc_look" % (exc,))
+                use_dlc = False
+        if not use_dlc:
+            if needs_lm:
+                self._attach_landmarks(dst_img, targets, look)
+            self._check(rec)
+            original = dst_img.copy() if len(targets) > 1 else dst_img
+            for i, f in enumerate(targets):
+                self._check(rec)
+                out = swap_with_look(out, self.swapper, source_face, f, look,
+                                     original_frame=original)
+                self._set_progress(rec, 0.15 + 0.65 * (i + 1) / max(1, len(targets)),
+                                   "Замена лица %d/%d…" % (i + 1, len(targets)))
         if bool(job.get("enhancer")):
             self._set_progress(rec, 0.85, "Улучшение лица (GFPGAN)…")
-            out = self._apply_enhancer(out, targets)
+            if use_dlc and bridge is not None:
+                out = self._dlc_enhance(out, targets)
+            else:
+                out = self._apply_enhancer(out, targets)
         out_rel = str(job.get("out") or "")
         if not out_rel:
             out_rel = "out/photo_%s.jpg" % time.strftime("%H%M%S")
@@ -774,6 +883,45 @@ class Service:
         detect_every = max(1, int(job.get("detect_every") or 2))
         long_side = int(job.get("det_size") or 640)
         look, needs_lm = self._look(job)
+        bridge, use_dlc = self._dlc_for(look)
+        if use_dlc:
+            # Real Deep-Live-Cam pipeline: FFmpeg pipes, DLC per-frame
+            # processing (interpolation, sharpness), audio mux.
+            self._set_progress(rec, 0.10, "Обработка видео (DLC-пайплайн)…")
+            work = os.path.join(self.work_dir, "dlc")
+            try:
+                ok_dlc, n_frames = bridge.swap_video(
+                    str(job.get("src") or ""),
+                    target_video, out_path, which=which, det_size=long_side,
+                    face_index=int(job.get("face_index") or 0), look=look,
+                    enhancer=bool(job.get("enhancer")),
+                    providers=self.providers, models_dir=self.models_dir,
+                    progress_cb=lambda p, m: self._set_progress(rec, p, m),
+                    cancel_event=rec["cancel"], temp_root=work, log=_log,
+                    source_face=source_face, app=self.app, swapper=self.swapper,
+                )
+            except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ == "Cancelled":
+                    raise Cancelled()
+                _log("DLC video failed (%r); falling back to legacy pipeline" % (exc,))
+                ok_dlc, n_frames = False, 0
+            if ok_dlc and os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
+                elapsed = time.time() - t0
+                try:
+                    os.remove(silent_path)
+                except OSError:
+                    pass
+                return {
+                    "ok": True, "error": "", "output": self._out_rel(out_path),
+                    "out": self._out_rel(out_path),
+                    "faces_swapped": n_frames, "frames": n_frames,
+                    "fps": (n_frames / elapsed) if elapsed > 0 else 0.0,
+                    "elapsed_s": elapsed, "providers": self.provider_names,
+                    "message": "Готово: %d кадров за %.1f с (%.1f fps)" % (
+                        n_frames, elapsed, n_frames / elapsed if elapsed > 0 else 0.0),
+                }
+            # DLC failed: fall through to the legacy frame loop.
+            use_dlc = False
         cap = cv2.VideoCapture(target_video)
         if not cap.isOpened():
             raise RuntimeError("не удалось открыть видео")
@@ -885,6 +1033,8 @@ class Service:
                 GFPGAN_FILE: os.path.join(self.models_dir, GFPGAN_FILE),
             },
             "enhancer_loaded": bool(self.enhancer_loaded),
+            "dlc": bool(self._dlc() is not None),
+            "pipeline": "dlc" if self._dlc() is not None else "legacy",
             "rvc": self.rvc_status(),
             "jobs": self.active_jobs(),
             "jobs_total": self._jobs_total,

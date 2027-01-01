@@ -31,6 +31,11 @@ faceswap/outputs/
 faceswap/samples/
 faceswap/.venv/
 faceswap/_dlc_probe/
+# On-demand Colab DLC bundle cache (built by voice/colab_runtime.py::ensure_fs_bundle)
+faceswap/dlc_bundle.zip
+faceswap/.dlc_bundle_pc.zip
+faceswap/.dlc_bundle.stamp
+faceswap/.dlc_applied.stamp
 # Bundled Python runtime, downloads cache, logs
 runtime/
 cache/

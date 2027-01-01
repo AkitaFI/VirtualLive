@@ -23,7 +23,7 @@
 #     official pkg from existential.audio and runs installer with admin rights.
 set -euo pipefail
 
-VERSION="1.1.1"
+VERSION="1.2.0"
 OUTDIR="dist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NO_DMG=0
@@ -102,7 +102,7 @@ else
     printf '{"default": "", "voices": []}\n' > "$RES_APP/voice/voices/voices.json"
 fi
 chmod +x "$RES_APP/scripts/"*.sh 2>/dev/null || true
-cp -f "$REPO/README_RU.md" "$REPO/README.md" "$REPO/LICENSE" "$REPO/THIRD_PARTY.md" "$REPO/CHANGELOG.md" "$RES_APP/" 2>/dev/null || true
+cp -f "$REPO/README_RU.md" "$REPO/README.md" "$REPO/LICENSE" "$REPO/NOTICE.md" "$REPO/PRIVACY.md" "$REPO/THIRD_PARTY.md" "$REPO/CHANGELOG.md" "$RES_APP/" 2>/dev/null || true
 
 # The macOS Python runtime must not rely on a framework Python; PBS is relocatable.
 # Remove AppleDouble/quarantine leftovers just in case.

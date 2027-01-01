@@ -577,16 +577,16 @@ class FaceSwapTab(ctk.CTkFrame):
         look = self._card(left)
         look.grid(row=2, column=0, sticky="ew", pady=(14, 0))
         look.grid_columnconfigure(1, weight=1)
-        ltitle = self._lbl(look, "Внешний вид (как Deep-Live-Cam)", font=_font(15, "bold"))
+        ltitle = self._lbl(look, "Внешний вид (Deep-Live-Cam)", font=_font(15, "bold"))
         ltitle.grid(row=0, column=0, columnspan=3, sticky="w", padx=18, pady=(14, 2))
         self._retranslate_cbs.append(lambda: ltitle.configure(
-            text=self._ui("Внешний вид (как Deep-Live-Cam)")))
-        ldesc = self._lbl(look, "Маска, лоб, рот, Poisson, прозрачность и резкость — те же приёмы, что в DLC.",
+            text=self._ui("Внешний вид (Deep-Live-Cam)")))
+        ldesc = self._lbl(look, "Настоящий пайплайн Deep-Live-Cam: маска, лоб, рот, Poisson, прозрачность и резкость.",
                           font=_font(10), text_color=MUTED, wraplength=330, justify="left",
                           anchor="w")
         ldesc.grid(row=1, column=0, columnspan=3, sticky="w", padx=18, pady=(0, 8))
         self._retranslate_cbs.append(lambda: ldesc.configure(
-            text=self._ui("Маска, лоб, рот, Poisson, прозрачность и резкость — те же приёмы, что в DLC.")))
+            text=self._ui("Настоящий пайплайн Deep-Live-Cam: маска, лоб, рот, Poisson, прозрачность и резкость.")))
 
         def _row_label(ru, row):
             lbl = self._lbl(look, ru, font=_font(12), text_color=MUTED)

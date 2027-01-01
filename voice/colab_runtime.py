@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
@@ -1141,9 +1142,148 @@ FS_DIR = os.path.join(WS, "faceswap")
 FS_SERVICE_PY = os.path.join(FS_DIR, "fs_service.py")
 FS_LOOK_PY = os.path.join(FS_DIR, "dlc_look.py")
 FS_BLEND_PY = os.path.join(FS_DIR, "blending.py")
+FS_BRIDGE_PY = os.path.join(FS_DIR, "dlc_bridge.py")
+FS_DLC_DIR = os.path.join(FS_DIR, "dlc")
+# Self-contained Deep-Live-Cam bundle for the Colab T4 runtime.  Built on
+# demand (gitignored) from the local sources; the runtime extracts it into
+# /content/faceswap/ (see voice/fs_bootstrap.py::ensure_dlc_bundle).
+FS_BUNDLE_ZIP = os.path.join(FS_DIR, "dlc_bundle.zip")
+# Sidecar files the runtime pulls to detect a changed bundle and whether a
+# running fs_service was started with it (fs_bootstrap compares zip size+mtime).
+FS_BUNDLE_STAMP = os.path.join(FS_DIR, ".dlc_bundle.stamp")
+FS_BUNDLE_APPLIED = os.path.join(FS_DIR, ".dlc_applied.stamp")
+FS_BUNDLE_REL = "faceswap/dlc_bundle.zip"
+FS_BUNDLE_STAMP_REL = "faceswap/.dlc_bundle.stamp"
+FS_BUNDLE_REMOTE = "/content/faceswap/dlc_bundle.zip"
+FS_BUNDLE_STAMP_REMOTE = "/content/faceswap/.dlc_bundle.stamp"
+_FS_BUNDLE_LOCK = threading.Lock()
+_FS_BUNDLE_REQUIRED = (
+    "dlc_bridge.py",
+    "dlc/__init__.py",
+    "dlc/modules/__init__.py",
+    "dlc/modules/face_analyser.py",
+    "dlc/modules/processors/frame/face_swapper.py",
+)
+
+
+def _fs_bundle_stamp(zip_path: str) -> str:
+    """Stamp that changes whenever the zip content changes: size + content hash."""
+    import hashlib
+    with open(zip_path, "rb") as f:
+        h = hashlib.sha256(f.read()).hexdigest()[:16]
+    return "%d:%s" % (os.path.getsize(zip_path), h)
+
+
+def _write_bundle_stamp(zip_path: str) -> str:
+    stamp = _fs_bundle_stamp(zip_path)
+    try:
+        tmp = FS_BUNDLE_STAMP + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(stamp)
+        os.replace(tmp, FS_BUNDLE_STAMP)
+    except OSError:
+        pass
+    return stamp
 # Legacy voice-pack zip (optional fallback only; the bootstrap pulls base
 # models and voice files from the PC static server 19000 instead).
 PACK_ZIP = os.path.join(WS, "RVC-Voice-Cloud-Pack.zip")
+
+
+def _fs_bundle_sources() -> list[tuple[str, str]]:
+    """(local_path, archive_name) entries that make up dlc_bundle.zip.
+
+    Archive paths are relative to /content/faceswap/ so the runtime can simply
+    unpack the zip into that directory: ``dlc_bridge.py``, ``dlc/__init__.py``,
+    ``dlc/LICENSE``, ``dlc/README.md`` (if present) and every ``dlc/modules``
+    Python file (``__pycache__`` / ``.pyc`` are never included).
+    """
+    out: list[tuple[str, str]] = []
+    bridge = os.path.join(FS_DIR, "dlc_bridge.py")
+    if os.path.isfile(bridge):
+        out.append((bridge, "dlc_bridge.py"))
+    dlc = os.path.join(FS_DIR, "dlc")
+    for rel in ("__init__.py", "LICENSE", "README.md"):
+        path = os.path.join(dlc, rel)
+        if os.path.isfile(path):
+            out.append((path, "dlc/" + rel))
+    modules = os.path.join(dlc, "modules")
+    if os.path.isdir(modules):
+        for root, dirs, files in os.walk(modules):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not d.startswith("."))
+            for fn in sorted(files):
+                if not fn.endswith(".py"):
+                    continue
+                path = os.path.join(root, fn)
+                rel = os.path.relpath(path, dlc).replace(os.sep, "/")
+                out.append((path, "dlc/" + rel))
+    return out
+
+
+def ensure_fs_bundle(force: bool = False, log=None) -> str | None:
+    """Build ``faceswap/dlc_bundle.zip`` on demand and return its path.
+
+    The zip is rebuilt whenever it is missing/corrupt, its file list differs
+    from the current sources, or any source file is newer than the zip.  It is
+    gitignored and cached under ``faceswap/dlc_bundle.zip``.  Returns ``None``
+    (never raises) when the DLC sources are not available (e.g. a checkout
+    without ``dlc_bridge.py``/``dlc/``) or the zip cannot be written; callers
+    treat the bundle as optional and fall back to the legacy dlc_look path.
+    """
+    def say(msg: str) -> None:
+        if log:
+            log(msg)
+
+    with _FS_BUNDLE_LOCK:
+        entries = _fs_bundle_sources()
+        names = {name for _path, name in entries}
+        missing = [req for req in _FS_BUNDLE_REQUIRED if req not in names]
+        if missing:
+            say("DLC bundle: нет исходников (%s) — пропускаю" % ", ".join(missing))
+            return None
+        zip_path = FS_BUNDLE_ZIP
+        tmp = "%s.%d.tmp" % (zip_path, os.getpid())
+        try:
+            need = bool(force) or not os.path.isfile(zip_path) or os.path.getsize(zip_path) == 0
+            if not need:
+                try:
+                    with zipfile.ZipFile(zip_path) as zf:
+                        znames = set(zf.namelist())
+                except Exception:  # noqa: BLE001  (corrupt zip -> rebuild)
+                    znames = set()
+                if znames != names:
+                    need = True
+                else:
+                    zmt = os.path.getmtime(zip_path)
+                    need = any(os.path.getmtime(path) > zmt for path, _name in entries)
+            if need:
+                os.makedirs(os.path.dirname(zip_path), exist_ok=True)
+                with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                    for path, name in entries:
+                        zf.write(path, name)
+                newest = max(os.path.getmtime(path) for path, _name in entries)
+                now = time.time()
+                if newest > now:
+                    # Tolerate source files with a clock-skewed/future mtime:
+                    # the cache must not rebuild on every call.
+                    os.utime(tmp, (newest + 0.01, newest + 0.01))
+                os.replace(tmp, zip_path)
+                say("DLC bundle собран: %s (%d файлов, %d байт)" %
+                    (zip_path, len(entries), os.path.getsize(zip_path)))
+                _write_bundle_stamp(zip_path)
+            elif not os.path.isfile(FS_BUNDLE_STAMP):
+                # Zip already current but stamp missing (first run after the
+                # stamp mechanism landed): record it so fs_bootstrap can tell
+                # whether a running service was started from this bundle.
+                _write_bundle_stamp(zip_path)
+            return zip_path
+        except Exception as exc:  # noqa: BLE001
+            say("DLC bundle не собрался: %r" % (exc,))
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return None
+
 
 # Shared-T4 runtime: the face-swap service runs next to the RVC server in the
 # SAME runtime/tunnel (auto-detected by server_streaming.py on 127.0.0.1:8766).
@@ -1152,12 +1292,26 @@ FS_RUNTIME_ITEMS = [
     (FS_SERVICE_PY, "faceswap/fs_service.py", "/content/faceswap/fs_service.py"),
     (FS_LOOK_PY, "faceswap/dlc_look.py", "/content/faceswap/dlc_look.py"),
     (FS_BLEND_PY, "faceswap/blending.py", "/content/faceswap/blending.py"),
+    (FS_BRIDGE_PY, "faceswap/dlc_bridge.py", "/content/faceswap/dlc_bridge.py"),
 ]
 
 
 def _fs_items() -> list[tuple[str, str, str]]:
-    """Runtime items for the shared face-swap service that exist locally."""
-    return [(l, r, d) for l, r, d in FS_RUNTIME_ITEMS if os.path.isfile(l)]
+    """Runtime items for the shared face-swap service that exist locally.
+
+    Includes the DLC bundle zip when it can be built from the local sources;
+    the runtime extracts it into /content/faceswap/ before starting fs_service.
+    """
+    items = [(l, r, d) for l, r, d in FS_RUNTIME_ITEMS if os.path.isfile(l)]
+    try:
+        bundle = ensure_fs_bundle()
+    except Exception:  # noqa: BLE001  (bundle is optional; never break push)
+        bundle = None
+    if bundle:
+        items.append((bundle, FS_BUNDLE_REL, FS_BUNDLE_REMOTE))
+        if os.path.isfile(FS_BUNDLE_STAMP):
+            items.append((FS_BUNDLE_STAMP, FS_BUNDLE_STAMP_REL, FS_BUNDLE_STAMP_REMOTE))
+    return items
 
 
 def runtime_items() -> list[tuple[str, str, str]]:
@@ -1179,14 +1333,16 @@ def _url_ok(url: str, timeout: float = 3.0) -> bool:
 
 
 def ensure_file_servers(log=None) -> bool:
-    """Start PC static (19000, rooted at WS) and upload (19002) servers if down."""
+    """Start PC static (19000, restricted) and upload (19002) servers if down."""
     def say(m):
         if log:
             log(m)
 
-    # Static server: root must be the app root (WS) so /voice/voices/<id>/... and
-    # /cloud-pack/voice/... are reachable from the runtime over the tunnel.
-    if not _url_ok("http://127.0.0.1:%d/voice/voices/voices.json" % HTTP_PORT):
+    # Static server: restricted read-only server rooted at WS.  It serves ONLY
+    # the allowlisted runtime files (server scripts, voices, base models,
+    # DLC bundle, training data, face-swap models) — never voice/accounts/**
+    # (OAuth tokens, keyrings, e-mails), logs, caches or arbitrary files.
+    if not _url_ok("http://127.0.0.1:%d/health" % HTTP_PORT):
         say("запускаю файловый сервер %d…" % HTTP_PORT)
         py = sys.executable
         os.makedirs(LOGS, exist_ok=True)
@@ -1195,8 +1351,9 @@ def ensure_file_servers(log=None) -> bool:
         kw = _hidden_kwargs()
         if not IS_WIN:
             kw["start_new_session"] = True
-        _popen_hidden([py, "-m", "http.server", str(HTTP_PORT), "--bind", "127.0.0.1",
-                       "--directory", WS], stdout=fout, stderr=ferr, **kw)
+        _popen_hidden([py, os.path.join(HERE, "pc_file_server.py"),
+                       "--host", "127.0.0.1", "--port", str(HTTP_PORT),
+                       "--root", WS], stdout=fout, stderr=ferr, **kw)
         time.sleep(2)
     # Upload receiver (training voice.zip into <voice>/voices_incoming, training
     # checkpoints into <voice>/train_jobs/<job_id>/ckpt).
@@ -1317,6 +1474,14 @@ def attach_fs(n: int, log=None, timeout: float = 90.0) -> bool:
         h = vm_health(CLOUD_PORT)
         if not h or not h.get("ready"):
             return False
+        # fs_bootstrap may need to pull the DLC bundle from the PC static server
+        # (19000) on a runtime attached earlier / reused fast path.  Best effort:
+        # the static server may not be running; fs_bootstrap degrades cleanly.
+        try:
+            ensure_file_servers(log=say)
+            ensure_fs_bundle(log=say)
+        except Exception:  # noqa: BLE001
+            pass
         if h.get("fs_attached"):
             say("сервис замены лиц уже подключён к общему T4")
             return True
@@ -1324,10 +1489,10 @@ def attach_fs(n: int, log=None, timeout: float = 90.0) -> bool:
         out = vm_exec(n, (
             "import subprocess, sys\n"
             "p='/content/fs_bootstrap.py'\n"
-            "r=subprocess.run([sys.executable,'-u',p], capture_output=True, text=True, timeout=120)\n"
-            "print((r.stdout or '')[-800:])\n"
+            "r=subprocess.run([sys.executable,'-u',p], capture_output=True, text=True, timeout=180)\n"
+            "print((r.stdout or '')[-1500:])\n"
             "print('FSB_RC', r.returncode)\n"
-        ), timeout=150, retries=2)
+        ), timeout=220, retries=2)
         ok = "FS_STARTED" in (out or "") or "FS_READY" in (out or "")
         if not ok and "FS_NEEDS_MODELS" in (out or ""):
             # fs_service is running but models are not on the runtime yet; it is
@@ -1569,7 +1734,10 @@ def bringup(account_hint: int = 0, voice_id: str = "", log=None, best_effort: bo
 def _runtime_scripts_report(n: int) -> str:
     """Short diagnostic: which runtime scripts are missing/short (for error text)."""
     try:
-        want = {dst: os.path.getsize(local) for local, _rel, dst in runtime_items()}
+        # The DLC bundle zip is optional (legacy dlc_look still works without
+        # it), so it is not reported as a missing mandatory script.
+        want = {dst: os.path.getsize(local) for local, _rel, dst in runtime_items()
+                if dst not in (FS_BUNDLE_REMOTE, FS_BUNDLE_STAMP_REMOTE)}
     except OSError:
         return ""
     script = (
@@ -1605,12 +1773,17 @@ def _push_runtime(n: int, voice_id: str, log=None) -> bool:
             log(m)
 
     items = runtime_items()
+    # The DLC bundle zip (+ its stamp) is optional: if it cannot be pushed or
+    # pulled, the legacy dlc_look path is used and fs_service still starts.
+    optional_dsts = (FS_BUNDLE_REMOTE, FS_BUNDLE_STAMP_REMOTE)
+    mandatory = [it for it in items if it[2] not in optional_dsts]
+    optional = [it for it in items if it[2] in optional_dsts]
 
     def missing() -> tuple[list[tuple[str, str, str]], bool]:
         """(missing items, confirmed).  confirmed=False means the runtime did
         not give a usable answer (lost/empty reply) — never treat that as
         'scripts are present'."""
-        want = {dst: os.path.getsize(local) for local, _rel, dst in items}
+        want = {dst: os.path.getsize(local) for local, _rel, dst in mandatory}
         script = (
             "import os\n"
             "want = %s\n"
@@ -1624,15 +1797,30 @@ def _push_runtime(n: int, voice_id: str, log=None) -> bool:
         if "SCRIPTS_OK" in out:
             return [], True
         if "SCRIPTS_MISSING" in out:
-            return [(local, rel, dst) for local, rel, dst in items if dst in out], True
+            return [(local, rel, dst) for local, rel, dst in mandatory if dst in out], True
         # unknown/empty answer: re-check once (never assume success on silence)
         out = vm_exec(n, script, timeout=45, retries=4)
         if "SCRIPTS_OK" in out:
             return [], True
         if "SCRIPTS_MISSING" in out:
-            return [(local, rel, dst) for local, rel, dst in items if dst in out], True
+            return [(local, rel, dst) for local, rel, dst in mandatory if dst in out], True
         # cannot confirm: report everything as needing a push
-        return list(items), False
+        return list(mandatory), False
+
+    def push_optional() -> None:
+        """Best-effort upload of the DLC bundle (pull from PC 19000 preferred)."""
+        for local, rel, dst in optional:
+            try:
+                if remote_matches(n, dst, os.path.getsize(local)):
+                    continue
+                if pull_from_pc(n, rel, dst, log=say) and remote_matches(n, dst, os.path.getsize(local)):
+                    say("DLC bundle на рантайме (pull с ПК, %d байт)" % os.path.getsize(local))
+                    continue
+                if push_file(n, local, dst, log=say):
+                    continue
+                say("WARN: DLC bundle не загружен на рантайм — сервис стартует в legacy-режиме (dlc_look)")
+            except Exception as exc:  # noqa: BLE001
+                say("WARN: DLC bundle не загружен (%r) — legacy-режим dlc_look" % (exc,))
 
     for rnd in range(1, 4):
         miss, confirmed = missing()
@@ -1662,6 +1850,10 @@ def _push_runtime(n: int, voice_id: str, log=None) -> bool:
         if miss:
             say("НЕ загружены на рантайм: %s" % ", ".join(os.path.basename(m[0]) for m in miss))
             return False
+
+    # Optional DLC bundle: on the first round (or when missing) so fs_bootstrap
+    # can extract dlc_bridge.py + dlc/modules/** into /content/faceswap/.
+    push_optional()
 
     # Base models + voice files are pulled directly by colab_bootstrap.py from
     # this PC's static server (19000) over the reverse SSH forward.  Nothing
@@ -2161,6 +2353,7 @@ class Wc:
     vm_file_size = staticmethod(vm_file_size)
     fetch_file = staticmethod(fetch_file)
     ensure_file_servers = staticmethod(ensure_file_servers)
+    ensure_fs_bundle = staticmethod(ensure_fs_bundle)
     wait_cloud_health = staticmethod(wait_cloud_health)
 
     # bring-up / voices

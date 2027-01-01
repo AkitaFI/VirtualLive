@@ -644,16 +644,21 @@ def test_compile():
 
 
 def test_shipped_server_flags():
-    """ensure_file_servers launches the receiver with --jobs-dir (static 19000 root is WS)."""
+    """ensure_file_servers launches the restricted file server + receiver."""
     cr = (VOICE_DIR / "colab_runtime.py").read_text(encoding="utf-8", errors="replace")
     sec = cr[cr.find("def ensure_file_servers"):cr.find("def vox_models_ready")]
     assert "--jobs-dir" in sec, "ensure_file_servers does not pass --jobs-dir to the receiver"
-    assert '"--directory", WS' in sec, "static server is not rooted at WS"
-    assert "/voice/voices/voices.json" in sec
+    assert '"--root", WS' in sec, "file server is not rooted at WS"
+    assert "pc_file_server.py" in sec, "file server is not the restricted pc_file_server"
+    assert "http.server" not in sec, "static server must be the restricted file server, not http.server"
+    # the restricted server must refuse the secret/account trees
+    pfs = (VOICE_DIR / "pc_file_server.py").read_text(encoding="utf-8", errors="replace")
+    assert "voice/accounts/" in pfs and "not found" in pfs
+    assert "voice/voices/voices.json" in pfs
     # runner gets the PC endpoints from train_start
     ts = cr[cr.find("def train_start"):cr.find("def train_status")]
     assert "'--pc-url'" in ts and "'--ckpt-url'" in ts and "'--ckpt-interval'" in ts, "train_start misses ckpt args"
-    return "static root=WS; receiver gets --jobs-dir; train_start passes --pc-url/--ckpt-url/--ckpt-interval"
+    return "restricted file server root=WS; receiver gets --jobs-dir; train_start passes --pc-url/--ckpt-url/--ckpt-interval"
 
 
 def main(argv=None) -> int:

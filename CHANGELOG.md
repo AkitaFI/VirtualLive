@@ -4,6 +4,121 @@ All notable changes to VirtualLive are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2027-01-01
+
+### Face swap: real Deep-Live-Cam pipeline
+
+Замена лиц в VirtualLive переведена на **настоящий пайплайн Deep-Live-Cam 2.2**
+(upstream `hacksider/Deep-Live-Cam`, коммит
+`70f36094eed3e32117e770290be22a226e3c6`, AGPL-3.0): его модули обработки
+вендорены в `faceswap/dlc/` и доработаны для VirtualLive. **Лицензия проекта
+сменилась с GPL-3.0 на AGPL-3.0** для совокупной работы начиная с версии,
+впервые включающей этот код (см. `NOTICE.md`, `THIRD_PARTY.md`).
+
+### Added
+
+- **Вендоренный Deep-Live-Cam 2.2 в `faceswap/dlc/`** (AGPL-3.0): модули
+  `face_analyser`, `face_swapper`, `face_enhancer`, `face_masking`,
+  `live_face_tracker`, `model_downloader`, `utilities`, `gpu_processing`,
+  `onnx_optimize`, `platform_info`, `processors/frame` (`core`, `_face_blend`,
+  `_onnx_enhancer`), `globals`, `paths`, `typing`; без PySide6-UI, upstream
+  `core.py`, metadata и тестов. Текст лицензии upstream — `faceswap/dlc/LICENSE`
+  (байт-в-байт), список изменений — `faceswap/dlc/README.md`.
+- **Интеграция `faceswap/dlc_bridge.py`**: планировщик/мост между VirtualLive и
+  `dlc.modules.*` (пути к моделям `faceswap/models`, ffmpeg из
+  `imageio-ffmpeg`, настройки из UI, выбор самого крупного лица / всех лиц,
+  опции маски, лба, рта, Poisson, прозрачности, резкости, интерполяции и
+  GFPGAN-1024). Пайплайн используется для фото/видео/веб-камеры и в общем
+  сервисе Colab T4 (`fs_service.py`), переиспользуя уже загруженные
+  InsightFace-анализатор и inswapper (`share_resources`).
+- **Colab-бандл `faceswap/dlc_bundle.zip`**: собирается по требованию
+  (`ensure_fs_bundle()` в `voice/colab_runtime.py`), отправляется в рантайм
+  пользователя и распаковывается в `/content/faceswap/` (`dlc_bridge.py` +
+  `dlc/modules/...`); модели в бандл не входят.
+- **Legacy-режимы маски**: прежний собственный «DLC look» (`faceswap/dlc_look.py`
+  и `blending.py`) остаётся доступен как режимы маски «Мягкая (наша)»,
+  «Мультибэнд», «InsightFace» — для сравнения и запасного варианта.
+- **Безопасность (аудит)**:
+  - порт 19000 теперь **ограниченный read-only файловый сервер**
+    `voice/pc_file_server.py` с allowlist вместо `python -m http.server
+    --directory <app>`: `voice/accounts/**` (OAuth-токены, keyring, e-mail),
+    логи, кэш и произвольные файлы больше не отдаются (404); поддерживаются
+    `Range`/`HEAD`, zip-slip/обходы путей отклоняются;
+  - RVC-сервер на Colab слушает `127.0.0.1` по умолчанию (было `0.0.0.0`),
+    `colab_bootstrap.py` передаёт `--host 127.0.0.1`; LAN-режим — только
+    явным `--host 0.0.0.0` / `RVC_HOST`;
+  - `vl/downloads.py` принимает только `http(s)://` (отклоняет `file://` и др.);
+  - проверка членов архивов перед распаковкой (`installer._extract_buffalo`,
+    `colab_bootstrap.unzip_pack`, `fs_bootstrap.ensure_models`);
+  - legacy `colab_worker.py`: `os.system` заменён на `subprocess.run([...])`.
+- **Документация и лицензирование**:
+  - корневой `LICENSE` заменён на полный текст **AGPL-3.0** (идентичен
+    `faceswap/dlc/LICENSE`); новый `NOTICE.md` — происхождение DLC, переход
+    GPL-3.0 → AGPL-3.0, обязанности AGPL, модели не входят в лицензию;
+  - `THIRD_PARTY.md` — раздел о вендоренном DLC, список модулей и изменений,
+    AGPL-последствия для GPL-проекта, сеть/телеметрия, модели, совместимость
+    GPL-2.0/AGPL-3.0;
+  - `README.md` / `README_RU.md` — замена лиц теперь на пайплайне DLC 2.2,
+    legacy-режимы маски, бейдж/раздел лицензии AGPL-3.0, третьи стороны;
+  - `docs/DEV_SPEC.md` — раздел о `faceswap/dlc/`, `dlc_bridge.py`, legacy
+    fallback, моделях, Colab-бандле и обязанностях контрибьюторов;
+  - `PRIVACY.md` (новый) и `SECURITY.md` — вендоренный сторонний код,
+    отсутствие телеметрии, единственное сетевое обращение — загрузчик моделей
+    при отсутствии файла; бэкпорт security-фиксов из upstream; сетевые
+    ограничения (19000 allowlist, loopback-серверы);
+  - `CONTRIBUTING.md` — лицензия AGPL-3.0 и правила для `faceswap/dlc/`.
+- **Модели не распространяются**: `inswapper_128.onnx`, `buffalo_l`,
+  `gfpgan-1024.onnx` по-прежнему не входят в репозиторий/сборку и не покрыты
+  AGPL-3.0; скачиваются в `faceswap/models` из первоисточников и подчиняются
+  условиям InsightFace (некоммерческие исследования).
+- **Linux: виртуальный кабель и Rust-клиент**: PipeWire-конфиг с
+  `Audio/Sink` (видимый `VirtualLive_Cable` + monitor), проверка реального
+  устройства в `virtual_cable_state()`, а `_start_client` в WSL/Linux
+  сопоставляет PulseAudio/PipeWire имена устройств с ALSA-PCM `pulse` +
+  `PULSE_SINK`/`PULSE_SOURCE`. Инструмент `voice/tools/smoke_linux_audio.py`.
+- **OAuth только для Colab**: запрашиваются ровно `openid`,
+  `userinfo.email`, `colaboratory` (Drive/profile/cloud-platform убраны),
+  карточка «Google permissions check» в Install tab с флагами старых грантов и
+  кнопкой «Reconnect Google (Colab only)» (revoke-first), `oauth_scopes.py` /
+  `oauth_inspect.py`, тест `voice/tools/smoke_oauth_scopes.py`.
+- **Голоса**: все 5 голосов обучены до **250 эпох** (best-checkpoint),
+  установлены в приложение и проверены конвертацией.
+
+### Changed
+
+- **Лицензия проекта: GPL-3.0 → AGPL-3.0** для совокупной работы (VirtualLive +
+  вендоренный DLC). Репозиторий остаётся публичным, полный исходный код
+  доступен; старые релизы (≤ v1.1.1) остаются под GPL-3.0.
+- **Замена лиц** использует реальный код DLC 2.2 (InsightFace `buffalo_l`,
+  `inswapper_128`, GFPGAN-1024, live-трекер, видео-пайплайн в памяти через
+  FFmpeg) вместо только собственной реализации «по мотивам». GPEN-BFR,
+  NSFW-фильтр и face-mapping (`map_faces`) в VirtualLive **не используются**
+  (мёртвые ветки upstream остались в вендоренных файлах).
+- **Подпись/описание лицензии в установщиках и UI**: `install_info_ru.txt`,
+  Linux/macOS-скрипты, `Info.plist`, «О программе» — AGPL-3.0 + DLC;
+  `NOTICE.md`/`PRIVACY.md` кладутся в сборки всех ОС.
+
+### Fixed
+
+- **DLC-пайплайн реально подключён** к фото/видео/веб-камере и общему
+  Colab-сервису (ранее `dlc_bridge` не вызывался из `engine`/`webcam_live`/
+  `fs_service`); опции look применяются в каждом кадре, «самое крупное лицо»
+  выбирается по площади bbox, GFPGAN получает 2d106-лендмарки, счётчики свапов
+  в веб-камере считаются по фактическому изменению кадра, а не по identity
+  массива.
+- **Веб-камера**: `smoke_webcam_virtualcam` больше не теряет окно из-за
+  запуска таймера до загрузки модели; DLC live-путь корректно сбрасывает
+  временное состояние при потере лица.
+- **Colab**: `fs_service` сам доустанавливает `certifi`/`tqdm` для DLC;
+  `shared_backend` поднимает файловый сервер и собирает DLC-бандл перед
+  bootstrap; `smoke_train_resume` проверяет новый файловый сервер.
+- **Тренировка**: все 5 голосов — 250 эпох, best checkpoint
+  (180/250/180/250/156), `verify_250` подтверждает конвертацию и совпадение
+  SHA-256 в репозитории и установленном приложении.
+- **OAuth**: исправлен Py3.11-баг чтения plaintext-keyring в `oauth_inspect`
+  (`RawConfigParser.read(errors=...)` → `read_file`); старые токены
+  проверяются и помечаются, но продолжают работать.
+
 ## [1.1.1] — 2026-12-31
 
 Исправление портативности: после установки приложения в другую папку (или на
@@ -310,3 +425,4 @@ for Windows, Linux and macOS.
 [1.0.0]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.0.0
 [1.1.0]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.1.0
 [1.1.1]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.1.1
+[1.2.0]: https://github.com/AkitaFI/VirtualLive/releases/tag/v1.2.0
