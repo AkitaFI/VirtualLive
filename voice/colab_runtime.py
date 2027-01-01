@@ -1391,7 +1391,8 @@ def boot_voice(voice_id: str = "") -> str:
     """
     reg = {}
     try:
-        with open(os.path.join(VOICES_DIR, "voices.json"), encoding="utf-8") as f:
+        # utf-8-sig tolerates a BOM written by older builds / hand edits.
+        with open(os.path.join(VOICES_DIR, "voices.json"), encoding="utf-8-sig") as f:
             reg = json.load(f)
         if not isinstance(reg, dict):
             reg = {}

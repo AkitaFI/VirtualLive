@@ -186,16 +186,12 @@ Copy-Tree -Src (Join-Path $Repo "voice") -Dst (Join-Path $Dist "voice") -Exclude
 $voicesDir = Join-Path $Dist "voice\voices"
 if (Test-Path $voicesDir) { Remove-Item -LiteralPath $voicesDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $voicesDir | Out-Null
-if (Test-Path (Join-Path $Repo "voice\voices\voices.json")) {
-    Copy-Item -LiteralPath (Join-Path $Repo "voice\voices\voices.json") -Destination (Join-Path $voicesDir "voices.json") -Force
-} else {
-    '{"default": "", "voices": []}' | Set-Content -Encoding utf8 (Join-Path $voicesDir "voices.json")
-}
 # Force the published registry to be empty: a developer's local voice list
-# (ids, names, epochs) must never leak into a release build.
-if (Test-Path (Join-Path $voicesDir "voices.json")) {
-    '{"default": "", "voices": []}' | Set-Content -Encoding utf8 (Join-Path $voicesDir "voices.json")
-}
+# (ids, names, epochs) must never leak into a release build.  Write it WITHOUT
+# a BOM: Windows PowerShell 5.1's `Set-Content -Encoding utf8` prepends EF BB BF
+# and a BOM'd voices.json made older readers fall back to an empty registry.
+[System.IO.File]::WriteAllText((Join-Path $voicesDir "voices.json"),
+    '{"default": "", "voices": []}', (New-Object System.Text.UTF8Encoding($false)))
 # voice tools/login helper are included; train/ reference notebooks are included (text)
 
 # faceswap/ - engine + UI, no models, no outputs/logs/samples, no venv/target.

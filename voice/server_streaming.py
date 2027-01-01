@@ -87,6 +87,18 @@ STATE = {
     "args": None,
     "lock": threading.Lock(),          # atomic swap of pipe/voice_id/cfg
     "convert_lock": threading.Lock(),  # serialises ONNX runs (GPU memory/safety)
+    # Voice switching: one load at a time, latest selection wins.  /health never
+    # takes these locks, so it answers while a voice is loading; it only reports
+    # the "switching"/"switch_target"/"switch_phase" fields.
+    "switch_cond": threading.Condition(),
+    "switching": False,
+    "switch_target": "",
+    "switch_phase": "",
+    "switch_want": "",                 # latest voice requested by the user
+    "switch_error": "",
+    "switch_started": 0.0,
+    "switch_last_sec": 0.0,
+    "voices": [],                      # cached _scan_voices() list (updated on switch)
     "ready": False,
     "stats": {"requests": 0, "errors": 0, "lat_ms": [], "chunk_sec": 0.0},
     "started": time.time(),
@@ -176,7 +188,8 @@ def _safe_voice_id(vid: str) -> bool:
 
 def _read_json(path: str) -> dict:
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        # utf-8-sig: tolerate a BOM in user-edited/staged files (voices.json).
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except Exception:  # noqa: BLE001
@@ -259,8 +272,11 @@ def _build_cfg(args, voice_dir: str) -> RVCConfig:
     )
 
 
-def _load_pipeline(args, voice_dir: str, label: str = "") -> RVCPipeline:
+def _load_pipeline(args, voice_dir: str, label: str = "",
+                   phase: str = "load-voice") -> RVCPipeline:
     t0 = time.perf_counter()
+    with STATE["switch_cond"]:
+        STATE["switch_phase"] = phase
     pipe = RVCPipeline(_build_cfg(args, voice_dir))
     print("[server] pipeline ready in %.2fs | voice=%s providers=%s" %
           (time.perf_counter() - t0, label or voice_dir, pipe.voice_providers), flush=True)
@@ -293,9 +309,10 @@ def configure(args) -> None:
         STATE["voices"] = voices
         vdir = os.path.join(voices_dir, vid)
         vname = _voice_meta_name(voices_dir, vid, voices)
-        print("[server] voices-dir=%s | %d voice(s): %s | start=%s (%s)" %
-              (voices_dir, len(voices), ", ".join(v["id"] for v in voices), vid, vname), flush=True)
-        pipe = _load_pipeline(args, vdir, vid)
+        print("[server] voices-dir=%s | %d voice(s): %s | start=%s (%s) | threads=%s" %
+              (voices_dir, len(voices), ", ".join(v["id"] for v in voices), vid, vname,
+               args.threads or os.environ.get("RVC_THREADS", "auto")), flush=True)
+        pipe = _load_pipeline(args, vdir, vid, phase="startup")
         STATE["voice_id"] = vid
         STATE["voice_name"] = vname
         STATE["cfg"] = _build_cfg(args, vdir)
@@ -305,8 +322,8 @@ def configure(args) -> None:
 
     # legacy single-voice mode
     vdir = os.path.abspath(args.voice_dir)
-    print("[server] loading models ...", flush=True)
-    pipe = _load_pipeline(args, vdir, os.path.basename(vdir))
+    print("[server] loading models from %s ..." % vdir, flush=True)
+    pipe = _load_pipeline(args, vdir, os.path.basename(vdir), phase="startup")
     STATE["voice_id"] = os.path.basename(vdir) or "voice"
     STATE["voice_name"] = STATE["voice_id"]
     STATE["cfg"] = _build_cfg(args, vdir)
@@ -334,9 +351,9 @@ def process_chunk(body: bytes, ctx: int, block: int, fade: int) -> np.ndarray:
         # Live voice-quality parameters are applied per chunk, so the launcher
         # can change pitch / index_rate / protect without restarting anything.
         cfg = STATE["cfg"]
-        kw = {}
-        if cfg is not None:
-            kw = {"pitch_shift": cfg.pitch, "index_rate": cfg.index_rate, "protect": cfg.protect}
+        if pipe is None or cfg is None:
+            raise RuntimeError("server is switching voice; retry")
+        kw = {"pitch_shift": cfg.pitch, "index_rate": cfg.index_rate, "protect": cfg.protect}
         seg = pipe.stream_chunk(ctx16, blk16, crossfade16=fade, **kw)
     seg = np.asarray(seg, dtype=np.float32).reshape(-1)
     want = (block + fade) * 3
@@ -380,45 +397,138 @@ def update_config(payload: dict) -> dict:
 
 
 def switch_voice(vid: str) -> dict:
-    """Load voice `vid` and swap it in.  Raises LookupError / ValueError."""
+    """Load voice `vid` and swap it in.  Raises LookupError / ValueError.
+
+    Concurrency: only ONE voice load runs at a time (``STATE["switch_cond"]``).
+    A second POST /voice while a load is in progress does not start another
+    model load (which would double GPU/RAM usage and risk OOM on a T4); it
+    records the latest wanted voice and waits for the in-flight load.  If the
+    in-flight load is already for the wanted voice, the caller just gets its
+    result.  If several requests arrive, the last one wins and intermediate
+    ones return ``{"ok": true, "superseded": true, ...}`` as soon as the
+    server is on their voice — no selection is silently dropped.
+
+    Loading runs UNDER ``convert_lock`` (old voice pauses for the 2–4 s load and
+    /health keeps answering): DirectML must never run inference on two ONNX
+    sessions at once — doing so crashed the GPU driver (access violation /
+    DXGI_ERROR_DEVICE_REMOVED) when a voice switch warmed the new pipeline while
+    the old voice was converting.  Pausing chunks during the load also keeps
+    /health well under the 4 s watchdog timeout.
+    """
     voices_dir = STATE["voices_dir"]
     args = STATE["args"]
     if not voices_dir:
         raise ValueError("multi-voice mode is disabled (server started with --voice-dir)")
     if not _safe_voice_id(vid):
         raise ValueError("invalid voice id: %r" % (vid,))
-    voices = _scan_voices(voices_dir)
-    valid = {v["id"]: v for v in voices}
-    if vid not in valid:
-        raise LookupError("voice not found: %r" % (vid,))
+    t_req = time.perf_counter()
+    with STATE["switch_cond"]:
+        # already on this voice and not switching: fast path
+        if not STATE["switching"] and STATE["voice_id"] == vid and STATE["pipe"] is not None:
+            return {"ok": True, "voice": vid, "name": STATE["voice_name"],
+                    "switch_sec": 0.0, "already": True}
+        # wait for any in-flight load to finish before starting a new one
+        while STATE["switching"]:
+            STATE["switch_want"] = vid          # remember the latest selection
+            STATE["switch_cond"].wait(timeout=1.0)
+            if STATE["voice_id"] == vid and STATE["pipe"] is not None and not STATE["switching"]:
+                return {"ok": True, "voice": vid, "name": STATE["voice_name"],
+                        "switch_sec": round(time.perf_counter() - t_req, 2), "coalesced": True}
+        # Become the loader.  If the current voice already matches (e.g. another
+        # request finished the same load while we waited), return fast.
+        if STATE["voice_id"] == vid and STATE["pipe"] is not None:
+            return {"ok": True, "voice": vid, "name": STATE["voice_name"],
+                    "switch_sec": round(time.perf_counter() - t_req, 2), "already": True}
+        valid = {v["id"]: v for v in _scan_voices(voices_dir)}
+        if vid not in valid:
+            raise LookupError("voice not found: %r" % (vid,))
+        STATE["switching"] = True
+        STATE["switch_target"] = vid
+        STATE["switch_phase"] = "queued"
+        STATE["switch_want"] = vid
+        STATE["switch_error"] = ""
+        STATE["switch_started"] = time.time()
     vdir = os.path.join(voices_dir, vid)
     t0 = time.perf_counter()
-    print("[server] switching voice -> %s ..." % vid, flush=True)
-    old_pipe = None
-    # 1) load the new pipeline OUTSIDE the locks: current voice keeps serving.
-    new_pipe = _load_pipeline(args, vdir, vid)
-    new_cfg = _build_cfg(args, vdir)
-    new_name = valid[vid].get("name") or vid
-    # 2) swap atomically once no conversion is in flight.
-    with STATE["convert_lock"]:
-        with STATE["lock"]:
-            old_pipe = STATE["pipe"]
-            STATE["pipe"] = new_pipe
-            STATE["cfg"] = new_cfg
-            STATE["voice_id"] = vid
-            STATE["voice_name"] = new_name
-            STATE["voices"] = voices
-    del old_pipe
-    gc.collect()
+    print("[server] switching voice -> %s ... (convert paused while loading; /health stays up)" % vid,
+          flush=True)
     try:
-        import torch  # noqa: F401
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:  # noqa: BLE001
-        pass
-    dt = time.perf_counter() - t0
-    print("[server] switched voice -> %s in %.2fs" % (vid, dt), flush=True)
-    return {"ok": True, "voice": vid, "name": new_name, "switch_sec": round(dt, 2)}
+        # 1) load + warm the new pipeline while holding convert_lock.
+        #
+        # Why hold convert_lock during the load?  Measured on this PC (DirectML,
+        # 4 cores): ORT session creation for voice.onnx holds the Python GIL for
+        # ~2 s.  With pipelined /convert requests running concurrently (the Rust
+        # client sends 2 chunks in flight), the GIL/DML contention pushed a
+        # /health probe past 4 s (one timeout in ~25 probes) -> the watchdog
+        # could count failures during a switch.  Pausing conversion for the
+        # 2-4 s load keeps /health well under the 4 s watchdog timeout; audio
+        # simply resumes on the new voice when the swap is done.  /health does
+        # NOT take convert_lock, so it still answers while the voice loads.
+        with STATE["convert_lock"]:
+            with STATE["switch_cond"]:
+                STATE["switch_phase"] = "loading-voice"
+            new_pipe = _load_pipeline(args, vdir, vid, phase="loading-voice")
+            new_cfg = _build_cfg(args, vdir)
+            new_name = valid[vid].get("name") or vid
+            # warm the new voice before the swap: the first DirectML inference
+            # compiles kernels, so the first chunk after the switch is fast.
+            t_warm = time.perf_counter()
+            with STATE["switch_cond"]:
+                STATE["switch_phase"] = "warming"
+            try:
+                new_pipe.warmup(0.8)
+            except Exception as exc:  # noqa: BLE001
+                print("[server] WARN: warmup for %s failed: %r" % (vid, exc), flush=True)
+            warm_sec = time.perf_counter() - t_warm
+            with STATE["switch_cond"]:
+                STATE["switch_phase"] = "swap"
+            # 2) swap atomically (convert_lock is already held, so no chunk is
+            # in flight and none can start between the swap and the release).
+            with STATE["lock"]:
+                old_pipe = STATE["pipe"]
+                STATE["pipe"] = new_pipe
+                STATE["cfg"] = new_cfg
+                STATE["voice_id"] = vid
+                STATE["voice_name"] = new_name
+                STATE["voices"] = list(valid.values())
+        # 3) free the old pipeline outside the locks
+        try:
+            if old_pipe is not None and hasattr(old_pipe, "release"):
+                old_pipe.release()
+        except Exception:  # noqa: BLE001
+            pass
+        del old_pipe
+        gc.collect()
+        try:
+            import torch  # noqa: F401
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+        dt = time.perf_counter() - t0
+        with STATE["switch_cond"]:
+            STATE["switching"] = False
+            STATE["switch_phase"] = ""
+            STATE["switch_last_sec"] = round(dt, 2)
+            want = STATE["switch_want"]
+            STATE["switch_cond"].notify_all()
+        print("[server] switched voice -> %s in %.2fs (warmup %.2fs)" % (vid, dt, warm_sec), flush=True)
+        return {"ok": True, "voice": vid, "name": new_name, "switch_sec": round(dt, 2),
+                "warmup_sec": round(warm_sec, 2), "providers": new_pipe.voice_providers,
+                "wanted": want}
+    except Exception as exc:
+        dt = time.perf_counter() - t0
+        with STATE["switch_cond"]:
+            STATE["switching"] = False
+            STATE["switch_phase"] = ""
+            STATE["switch_error"] = "%s: %s" % (type(exc).__name__, exc)
+            STATE["switch_last_sec"] = round(dt, 2)
+            STATE["switch_cond"].notify_all()
+        print("[server] voice switch -> %s FAILED after %.2fs: %s: %s" %
+              (vid, dt, type(exc).__name__, exc), flush=True)
+        if isinstance(exc, (LookupError, ValueError)):
+            raise
+        raise RuntimeError("voice switch failed: %s: %s" % (type(exc).__name__, exc)) from exc
 
 
 def _health_payload() -> dict:
@@ -426,14 +536,26 @@ def _health_payload() -> dict:
     lat = st["lat_ms"][-50:]
     pipe = STATE["pipe"]
     cfg = STATE["cfg"]
+    # Snapshot the switch state without taking convert_lock / switch_cond
+    # (health must never wait on a model load).  Plain attribute reads are
+    # atomic in CPython.
+    switching = bool(STATE["switching"])
+    switch_target = STATE["switch_target"] if switching else ""
+    switch_phase = STATE["switch_phase"] if switching else ""
     voices_dir = STATE["voices_dir"]
     if voices_dir:
-        n_voices = len(_scan_voices(voices_dir))
+        n_voices = len(STATE.get("voices") or []) or len(_scan_voices(voices_dir))
     else:
         n_voices = 1 if STATE["voice_id"] else 0
     return {
         "ok": True,
         "ready": bool(STATE["ready"]),
+        "switching": switching,
+        "switch_target": switch_target,
+        "switch_phase": switch_phase,
+        "switch_last_sec": STATE.get("switch_last_sec", 0.0),
+        "switch_error": STATE.get("switch_error", "") if not switching else "",
+        "voice_loading": switching,
         "sr_in": SR16,
         "sr_out": SR48,
         "ctx_samples": STATE["layout"]["ctx"],
@@ -446,6 +568,7 @@ def _health_payload() -> dict:
         "index_rows": (pipe.index.n_rows if pipe and pipe.index else 0),
         "index_device": (pipe.index.device if pipe and pipe.index else "none"),
         "providers": pipe.voice_providers if pipe else [],
+        "threads": getattr(pipe.cfg, "threads", 0) if pipe else 0,
         "voice": STATE["voice_id"],
         "voice_name": STATE["voice_name"],
         "voices": n_voices,
@@ -708,7 +831,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 except Exception as exc:  # noqa: BLE001
                     traceback.print_exc()
-                    self._json({"ok": False, "error": "voice switch failed: %s: %s" % (type(exc).__name__, exc)}, 400)
+                    self._json({"ok": False, "error": "voice switch failed: %s: %s" % (type(exc).__name__, exc)}, 500)
                     return
                 self._json(res)
                 return
@@ -823,6 +946,8 @@ def main(argv=None) -> int:
         with STATE["convert_lock"]:
             STATE["pipe"].warmup(0.8)
         print("[server] warmup done in %.2fs" % (time.perf_counter() - t0), flush=True)
+    else:
+        print("[server] warmup skipped (--warmup 0)", flush=True)
 
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True

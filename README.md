@@ -15,29 +15,44 @@ sending audio/video to the cloud.
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/AkitaFI/VirtualLive)](https://github.com/AkitaFI/VirtualLive/releases)
 
+> **Open source, no data collection, your responsibility.** VirtualLive is free
+> and open-source software (AGPL-3.0), provided **“as is”, without warranty** of
+> any kind. The maintainers **do not collect, receive, store or transmit** your
+> data — there is no telemetry, no analytics and no account with us. **You are
+> solely responsible** for how you use the app and for what you create: voice
+> cloning, impersonation, face swap, deepfakes, other people's data, copyright,
+> platform rules and local law. Read
+> [License, open source, data and responsibility](#license-open-source-data-and-responsibility)
+> before you use it.
+
 ---
 
 ## Contents
 
 - [Features](#features)
 - [How it works](#how-it-works)
+  - [Rust and Python: what runs where, and resource usage](#rust-and-python-what-runs-where-and-resource-usage)
 - [Requirements](#requirements)
 - [Installation](#installation)
   - [Windows](#windows)
   - [macOS](#macos)
   - [Linux](#linux)
 - [First run: the Install tab](#first-run-the-install-tab)
+- [Updates](#updates)
 - [Usage](#usage)
   - [Voice](#voice)
   - [Face swap](#face-swap)
   - [Training your own voice](#training-your-own-voice)
 - [Colab accounts and automatic reconnection](#colab-accounts-and-automatic-reconnection)
 - [Privacy and security](#privacy-and-security)
+- [Reporting bugs](#reporting-bugs)
 - [Platform status and honest limitations](#platform-status-and-honest-limitations)
 - [Building from source](#building-from-source)
 - [Troubleshooting](#troubleshooting)
 - [MCP: let an AI speak with your voice](#mcp-let-an-ai-speak-with-your-voice)
+- [License, open source, data and responsibility](#license-open-source-data-and-responsibility)
 - [License and third parties](#license-and-third-parties)
+  - [Why Google Drive is not used](#why-google-drive-is-not-used)
 
 ---
 
@@ -115,7 +130,7 @@ sending audio/video to the cloud.
 
 ![How VirtualLive works: PC → VirtualLive → Google account → Colab T4 → VirtualLive → VB-Audio Virtual Cable → games, Discord, streams](docs/architecture.jpg)
 
-> Diagram: **PC** → microphone input → **VirtualLive** (capture and send voice) → **Google account** (authorization) → **Google Colab T4** (AI processing & training; scripts, models and voices are transferred from your PC over the tunnel — Google Drive is not used) → **VirtualLive** (receive processed voice) → **VB-Audio Virtual Dynamic** (virtual microphone) → games, Discord, streams. Latency: **0.5–1 s.** (The picture is older than the app and still shows "Google Drive"; VirtualLive does not request Drive access — see [PRIVACY.md](PRIVACY.md).)
+> Diagram: **PC** → microphone input → **VirtualLive** (capture and send voice) → **Google account** (authorization) → **Google Colab T4** (AI processing & training; scripts, models and voices are transferred from your PC over the tunnel — Google Drive is not used) → **VirtualLive** (receive processed voice) → **VB-Audio Virtual Dynamic** (virtual microphone) → games, Discord, streams. Latency: **0.5–1 s.** (The picture is older than the app and still shows "Google Drive"; VirtualLive does not request Drive access — see [PRIVACY.md](PRIVACY.md) and [Why Google Drive is not used](#why-google-drive-is-not-used).)
 
 ```
 ┌──────────────────────── VirtualLive (your PC) ─────────────────────────┐
@@ -147,6 +162,46 @@ sending audio/video to the cloud.
 - **Auto** — if the T4 is unavailable (no free T4 / 503), the app falls back
   to the local server when one is available.
 
+### Rust and Python: what runs where, and resource usage
+
+VirtualLive is a **mixed Rust + Python desktop app**; it is not written in Rust
+alone:
+
+- **Rust** — the Windows launcher **`VirtualLive.exe`**
+  (`packaging/launcher-rs`, a tiny GUI launcher that starts the bundled
+  `runtime\python\pythonw.exe app.py`; it contains no app logic) and the **RVC
+  audio client `rvc-client`** (`voice/rvc-client-rs`; it captures the
+  microphone, does the light DSP, talks HTTP to the RVC server and plays the
+  result into the virtual cable). The Rust client is used **by default** for low
+  CPU/RAM on the PC: the app logs it as “Rust, ~10 MB RAM” versus the Python
+  fallback (`voice/client_rvc.py`).
+- **Python 3.11** (bundled runtime, `runtime/python`) — the UI, the Install tab
+  and the actual **voice and face-swap engines** (ONNX Runtime, InsightFace,
+  the vendored Deep-Live-Cam pipeline, training management). The heavy AI stack
+  is Python, so the engines stay Python; the Rust pieces are the launcher and
+  the latency/RAM-sensitive client.
+
+What that means for your PC's resources:
+
+- **Colab mode** — the heavy RVC/face-swap inference (and training) runs on the
+  T4, not on your PC. On the PC only the UI, the Rust audio client and the
+  HTTP/SSH tunnel run. Voice and face swap share one T4 and one tunnel; face-swap
+  photos/videos are sent to your T4 and the results come back over the same
+  tunnel. The webcam intentionally always runs **locally** (Colab would add
+  ~1 s latency per frame).
+- **Local mode** — the same ONNX models run on your PC's GPU (DirectML / CUDA /
+  CoreML) or CPU; the Rust client still handles the audio path. Loading the
+  local voice models takes several seconds (≈5–10 s; e.g. ≈7 s in the dev
+  log), and face swap loads its models once on first use (≈10 s locally on the
+  dev machine) and then reuses them.
+- **CPU threads** — the RVC server accepts `--threads` for ONNX Runtime
+  intra-op threads (0 = ONNX Runtime default); on the Colab runtime
+  `OMP_NUM_THREADS=8` is set. `--threads` lets you cap CPU use of the server
+  when it runs on your PC.
+- **Stopping** — **“■ Stop”** stops the voice client and the session it uses
+  (the automatic client restart/reconnect never runs after a manual stop); the
+  Rust client also exits on **Ctrl+C** when run manually.
+
 ---
 
 ## Requirements
@@ -172,8 +227,8 @@ they are downloaded from the Install tab:
 
 | Item | Where | Size |
 |---|---|---|
-| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.2.0`, `vl-base-models.zip` | ~262 MB |
-| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.2.0`, `voice-demo.zip` | ~127 MB |
+| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.3.0`, `vl-base-models.zip` | ~262 MB |
+| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.3.0`, `voice-demo.zip` | ~127 MB |
 | Face-swap models: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (optional) | HuggingFace / GitHub InsightFace (links in the app) | ~554 + ~289 + ~366 MB |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (official site) | ~1.3 MB |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (official site) | ~100 KB |
@@ -186,13 +241,15 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 
 ### Windows
 
-1. Download **`VirtualLive-Setup-1.2.0.exe`** and run it.
+1. Download **`VirtualLive-Setup-1.3.0.exe`** and run it.
 2. The installer puts the app into `%LOCALAPPDATA%\Programs\VirtualLive`
    (no admin rights are needed for the app itself; you can choose another
    folder).
 3. On the tasks page keep checked:
    - "Create a desktop shortcut";
-   - "Install the VB-Cable driver (recommended)".
+   - "Install the VB-Cable driver (recommended)";
+   - "Check for updates automatically" (on by default; you can turn it off now
+     or later in Install tab → Updates).
 4. If VB-Cable is **not installed yet**, the installer downloads the official
    package from vb-audio.com and runs the author's own setup (Windows will ask
    for UAC confirmation). After the driver is installed you will be asked to
@@ -212,14 +269,15 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 > Install tab → Drivers → "Install VB-Cable" (same official package).
 
 **Silent install (automation):**
-`VirtualLive-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon"`.
+`VirtualLive-Setup-1.3.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon,autoupdate"`.
 Without the `vbcable` task the driver is not touched; with it, it is installed
-only if not already present.
+only if not already present. On a silent upgrade the existing auto-update
+preference (`cache\update_prefs.json`) is kept untouched.
 
 ### macOS
 
-1. Download **`VirtualLive-1.2.0-macos-arm64.dmg`** (Apple Silicon) or
-   **`VirtualLive-1.2.0-macos-x64.dmg`** (Intel Mac).
+1. Download **`VirtualLive-1.3.0-macos-arm64.dmg`** (Apple Silicon) or
+   **`VirtualLive-1.3.0-macos-x64.dmg`** (Intel Mac).
 2. Open the `.dmg` and run **"Установить VirtualLive.command"** (or drag
    `VirtualLive.app` into `~/Applications`). The script copies the app to
    `~/Applications/VirtualLive.app`, adds a Desktop shortcut and offers to
@@ -233,7 +291,7 @@ only if not already present.
    administrator rights (your password is required). BlackHole is not bundled.
    After that choose **BlackHole 2ch** as the voice output device in
    VirtualLive and as the microphone in your game/Discord.
-5. If you prefer a zip: `VirtualLive-1.2.0-macos-<arch>.zip` contains
+5. If you prefer a zip: `VirtualLive-1.3.0-macos-<arch>.zip` contains
    `VirtualLive.app` and the same `Установить VirtualLive.command`.
 
 > macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized. That
@@ -242,11 +300,11 @@ only if not already present.
 
 ### Linux
 
-The main format is **`VirtualLive-1.2.0-linux-x64.tar.gz`**:
+The main format is **`VirtualLive-1.3.0-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.2.0-linux-x64.tar.gz
-cd VirtualLive-1.2.0-linux-x64
+tar -xzf VirtualLive-1.3.0-linux-x64.tar.gz
+cd VirtualLive-1.3.0-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -261,10 +319,10 @@ cd VirtualLive-1.2.0-linux-x64
 
 Options: `--no-cable`, `--no-launch`, `--dir DIR`. No root required.
 
-**Bonus — `.deb`** (`VirtualLive-1.2.0-linux-amd64.deb`):
+**Bonus — `.deb`** (`VirtualLive-1.3.0-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.2.0-linux-amd64.deb
+sudo apt install ./VirtualLive-1.3.0-linux-amd64.deb
 virtuallive
 ```
 
@@ -311,19 +369,63 @@ Then work through the cards:
    **your own** Google account (Colab access required). The request asks for
    **Colab only** — `colaboratory`, `userinfo.email` and `openid`; no Google
    Drive, profile or cloud-platform access. You can add several accounts — the
-   app switches between them when one has no free T4. Step 5 also has a
+   app switches between them when one has no free T4. The same card also has a
    read-only **Google permissions** box: it lists the three requested scopes
    and, for the selected account, the scopes actually stored in its token,
    flagging any legacy Drive/profile/cloud-platform grants. Use **"Reconnect
    Google (Colab only)"** on such an account to revoke the old grant and sign
    in again with the reduced scope set. Accounts are not part of the build.
-5. **About.** Version, GitHub link, license, app folders.
+   The same card has **"Manage Google account"**: pick an account and either
+   **"Revoke Google access"** (revokes the account's Google grant at
+   `oauth2.googleapis.com/revoke` and clears the local token; the profile
+   folder stays and the account is shown as awaiting sign-in) or **"Remove
+   account"** (confirmation dialog; revokes the grant best-effort and deletes
+   the local profile `voice/accounts/accountN`, switching the active account to
+   the next one; voices, models and settings are not touched; cannot be
+   undone). You can always revoke manually at
+   <https://myaccount.google.com/permissions>.
+5. **Updates** — current version, the "Check for updates automatically"
+   switch, "Check now" and, when a newer release exists, "Download & install"
+   (see [Updates](#updates)).
+6. **About.** Version, GitHub link, license, app folders.
 
 Once models are installed and you are signed in to Colab, move to the Voice or
 Face swap tab.
 
 > All long operations run in the background with progress and cancel; errors
 > are shown as text in the tab log.
+
+---
+
+## Updates
+
+VirtualLive can check GitHub Releases for a newer version from the **Install
+tab → Updates** card (the current version is also shown in the sidebar):
+
+- **“Check for updates automatically (once a day)”** — on by default; checks at
+  most once per 24 h in the background (cached in `cache/ui_settings.json`) and
+  shows a notice if a newer version exists. Turn it off any time; the choice is
+  saved (the checker currently runs when the Install tab is opened; the Windows
+  installer has a matching setup task that writes the same preference;
+  `VL_AUTO_UPDATE=0` disables auto-check via environment).
+- **“Check now”** — a manual check. Offline or GitHub unavailable is shown
+  non-fatally (“couldn't check updates”); “You have the latest version.” when
+  up to date.
+- **“Download & install {version}”** — appears only when a newer release
+  exists. It downloads the platform installer into `cache/updates/`
+  (resumable, with progress and Cancel), verifies its size and, when the
+  release provides `SHA256SUMS.txt`, its **SHA-256** (mismatch → the downloaded
+  file is deleted and an error is shown). Nothing is ever installed silently.
+  - **Windows:** the Inno Setup installer is then started silently
+    (`/SILENT /SUPPRESSMSGBOXES /NORESTART`) and VirtualLive closes itself.
+    The installer is per-user and **preserves voices, accounts, models and
+    settings** (`voice/voices/voices.json` is only written on a first install).
+  - **Linux / macOS:** automatic install is not supported — the downloaded
+    file is saved to `cache/updates/`, the card shows its path, and the release
+    page link is available; download/replace the app manually (`install.sh` /
+    `Установить VirtualLive.command` keep your voices, accounts and models).
+- The update check only talks to `api.github.com` and GitHub release asset
+  URLs (a plain GET with a generic User-Agent) — no data about you is sent.
 
 ---
 
@@ -414,6 +516,13 @@ face size and enabled enhancements.
   (`keyring_pass.cfg`). This is a deliberate trade-off for simplicity and for
   working without a system secret store; do not share the `voice/accounts`
   folder with anyone (see [SECURITY.md](SECURITY.md)).
+- **Revoke or remove an account** in the Install tab → **Manage Google
+  account**: **"Revoke Google access"** revokes the Google grant and clears the
+  local token (the profile folder stays until you remove it); **"Remove
+  account"** (after confirmation) deletes the local profile
+  `voice/accounts/accountN` and switches to the next account. Voices, models
+  and settings are untouched. Manual revoke:
+  <https://myaccount.google.com/permissions>.
 - **Google permissions: Colab only.** Sign-in requests exactly
   `https://www.googleapis.com/auth/colaboratory`,
   `https://www.googleapis.com/auth/userinfo.email` and `openid`. Google Drive
@@ -493,9 +602,9 @@ face size and enabled enhancements.
   with the reduced scope set. See [PRIVACY.md](PRIVACY.md) → "Google
   permissions (Colab only)".
 - The app only talks to services it needs: Google Colab / Google OAuth, GitHub
-  Releases (models/voices), HuggingFace and GitHub InsightFace (face models),
-  vb-audio.com / existential.audio (drivers), and PyPI only while building the
-  runtime.
+  Releases (models/voices, update checks), HuggingFace and GitHub InsightFace
+  (face models), vb-audio.com / existential.audio (drivers), and PyPI only
+  while building the runtime.
 - Local mode does not send audio/video to the cloud (apart from downloading
   models).
 - The vendored Deep-Live-Cam code in `faceswap/dlc/` adds **no telemetry and no
@@ -505,6 +614,39 @@ face size and enabled enhancements.
   NSFW content check is not exposed by VirtualLive.
 - Details: [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
+---
+
+## Reporting bugs
+
+Found a bug? Please open an issue on
+[GitHub Issues](https://github.com/AkitaFI/VirtualLive/issues/new/choose) —
+the issue templates ask for everything needed to reproduce it:
+
+- **Version** — shown in the sidebar (`vX.Y.Z`) and in the Install tab →
+  About;
+- **OS** — Windows / macOS / Linux, version and architecture;
+- **What you did** — the exact steps/buttons/options;
+- **Expected vs actual** — what you expected and what happened (error text,
+  screenshot);
+- **Logs** — the relevant excerpt from `voice/logs/launcher.log`, `logs/`,
+  `faceswap/logs/`, and on Windows the installer log `%TEMP%\Setup Log*.txt`;
+- **Screenshots** for UI problems.
+
+> **Never paste secrets or personal data into a public issue.** Remove OAuth
+> tokens, `voice/accounts/**`, e-mail addresses, keyring files, personal
+> photos/videos, other people's voices/faces or Windows user paths. If you are
+> not sure whether something is sensitive, redact it first.
+>
+> **Security vulnerabilities** must **not** be reported in a public issue —
+> use GitHub Security Advisories privately as described in
+> [SECURITY.md](SECURITY.md).
+
+Would you like to help? Look at the issue templates and the PR template
+(`.github/PULL_REQUEST_TEMPLATE.md`) — they list what a good report or patch
+should include. Templates live in [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/):
+[Bug report](.github/ISSUE_TEMPLATE/bug_report.yml) ·
+[Feature request](.github/ISSUE_TEMPLATE/feature_request.yml).
 
 ---
 
@@ -567,7 +709,7 @@ runtime is downloaded automatically — python-build-standalone 3.11.18):
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip deps + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.2.0.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.3.0.exe
 ```
 
 `stage-runtime.ps1` installs dependencies in this order:
@@ -585,14 +727,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.2.0 --outdir dist
+bash packaging/linux/build.sh --version 1.3.0 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.2.0 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.3.0 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` builds Windows, Linux and macOS
@@ -680,6 +822,59 @@ log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
 
 ---
 
+## License, open source, data and responsibility
+
+**Open source.** VirtualLive is free and open-source software under the **GNU
+Affero General Public License v3.0 (AGPL-3.0)** — the full source is in this
+repository ([LICENSE](LICENSE), [NOTICE.md](NOTICE.md)). You may use, study,
+modify and redistribute it under AGPL-3.0; derivative works and
+network-deployed modified versions must stay under AGPL-3.0 and offer their
+source to their users.
+
+**No warranty.** The program is provided **“as is”, without warranty of any
+kind**, express or implied, as stated in the [LICENSE](LICENSE) (AGPL-3.0
+§15–16: no warranty, no liability for damages). Use it at your own risk.
+
+**No data collection.** The maintainers **do not collect, receive, store or
+transmit** any user data. There is no telemetry, no analytics, no crash
+reporting, no "phone home" and no account with us. Your voice, face, photos,
+videos, models, accounts and settings stay on your PC; the only outbound
+traffic is what the app needs to work:
+
+- to your **own Google Colab runtime** (over an encrypted SSH tunnel) when you
+  choose Colab mode — and nowhere else;
+- to the services you explicitly download from: GitHub Releases (installers,
+  base models, demo voice, update checks), HuggingFace and GitHub InsightFace
+  (face-swap models), vb-audio.com / existential.audio (virtual audio drivers);
+- PyPI/crates.io at build time only, never by the installed app.
+
+The SSH tunnel and the file servers it exposes bind to `127.0.0.1` on your PC;
+nothing is sent to servers run by the maintainers. Details:
+[PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+
+**Your responsibility.** **You are solely responsible** for how you use
+VirtualLive and for everything you create or process with it. That includes
+voice cloning and impersonation, face swap and deepfakes, other people's
+personal data, copyright and neighbouring rights, privacy, the rules of the
+platforms you use (games, Discord, streaming services, social networks) and the
+laws of your country. In particular:
+
+- do **not** use VirtualLive for fraud, impersonation, non-consensual content,
+  harassment, defamation, or anything illegal;
+- do **not** clone or imitate a real person's voice or face without their
+  consent, and do not use it to mislead others;
+- **label synthetic media** where required by law or platform rules; some
+  platforms prohibit or restrict such content entirely;
+- respect the licenses of the models and voices you download
+  ([THIRD_PARTY.md](THIRD_PARTY.md); InsightFace face models are
+  non-commercial research only).
+
+The maintainers accept **no liability** for misuse, account bans, data loss,
+damage or third-party claims arising from your use of the app. If you do not
+agree with these terms, do not use VirtualLive.
+
+---
+
 ## License and third parties
 
 - **VirtualLive** is licensed under the **GNU Affero General Public License
@@ -713,6 +908,41 @@ log: `%TEMP%\Setup Log*.txt` (`SetupLogging=yes`).
   repository or of the VirtualLive license; they are downloaded at your action
   from their original sources (this project's GitHub Releases, HuggingFace,
   GitHub InsightFace) and are governed by their own licenses.
+
+### Why Google Drive is not used
+
+People sometimes ask why voices and the program are not stored on Google Drive
+for quick download in Colab. Short answer: **the current app never used Google
+Drive to transfer voices or the app** — there is nothing to "bring back":
+
+- The only place Drive ever appeared was the **first import's legacy training
+  notebook** (`voice/train/notebook_cell1.py`), which mounted Drive
+  (`drive.mount("/content/drive")`) to back up training checkpoints and the
+  finished `voice.tar`. That notebook was a leftover of the older Mimicore
+  pipeline and was **removed** before the v1.0.0 release, when training moved
+  to `voice/train/train_runner.py` and `train_setup.py` — it is not present in
+  v1.0.0 or any later release. `voice/tools/login_helper.py` originally
+  imported `colab-cli`'s `PUBLIC_SCOPES` (which included `drive.file`) in
+  v1.1.0/v1.1.1; that import was removed in v1.2.0.
+- **What the app does now.** Everything is transferred **directly from your PC
+  to your own Colab T4 over the encrypted SSH reverse tunnel**: base models,
+  voice files, server scripts, the DLC bundle, training datasets/checkpoints
+  and face-swap models. On the PC side the Colab runtime pulls from a
+  restricted read-only file server on `127.0.0.1:19000`
+  (`voice/pc_file_server.py`, allowlist only) and can upload results/checkpoints
+  to `127.0.0.1:19002` (`voice/rvc_upload_server.py`). No Drive mount, no Drive
+  upload step, no Drive quota — faster, and no third-party storage of your
+  voices or data. The transfer goes only over the tunnel between your PC and
+  your own Colab runtime; it never touches maintainers' servers.
+- **Google permissions.** Sign-in now asks only for Colab scopes
+  (`openid`, `userinfo.email`, `colaboratory`) — see
+  [PRIVACY.md](PRIVACY.md) → "Google permissions (Colab only)". That is why
+  the Drive permission was removed: it is not used by the code and not needed
+  for speed. If you want Drive for your own backups, that is outside
+  VirtualLive and not required by the app.
+
+*(The architecture picture in [How it works](#how-it-works) is older than the
+app and still shows "Google Drive"; the text below it is accurate.)*
 
 ---
 

@@ -12,6 +12,21 @@ Include: affected version/commit, OS, steps to reproduce, and impact. We aim
 to acknowledge within 72 hours and to release a fix or mitigation as soon as
 practical. Please give us a reasonable window before public disclosure.
 
+## Bugs, accounts and your responsibility
+
+- **Non-security bugs** (crashes, hangs, timeouts, install/download failures,
+  UI problems) go to **GitHub Issues** using the templates in
+  `.github/ISSUE_TEMPLATE/` (`bug_report.yml`, `feature_request.yml`). Never
+  paste tokens, `voice/accounts/**`, keyring files, e-mails or personal media
+  into a public issue — redact them first.
+- **Security vulnerabilities** go here, privately, as described above — never
+  as a public issue.
+- VirtualLive is open source and collects no telemetry. **You are responsible
+  for your own Google accounts and for how you use the app**: keep your tokens
+  private, revoke or remove accounts you no longer need, and follow Google's
+  terms and local law. See README.md → "License, open source, data and
+  responsibility" and [PRIVACY.md](PRIVACY.md).
+
 ## What is in scope
 
 - VirtualLive application code (`app.py`, `vl/`, `voice/`, `faceswap/`),
@@ -98,9 +113,10 @@ rotated.
   - the token is readable by any process/malware running as your user;
   - **do not** share, sync, back up to public cloud or commit the
     `voice/accounts/` folder;
-  - revoke access at any time in
-    <https://myaccount.google.com/permissions> (third-party apps →
-    "Colab CLI"/Google Colab);
+  - revoke access at any time in the Install tab → **Manage Google account** →
+    **"Revoke Google access"** (or **"Remove account"** to also delete the local
+    profile), or manually at <https://myaccount.google.com/permissions>
+    (third-party apps → "Colab CLI"/Google Colab);
   - use a dedicated Google account for Colab if you want to limit exposure.
 - `voice/settings.json`, `voice/voices/`, `faceswap/models/`, `cloud-pack/`,
   `logs/`, `cache/` also stay on your machine only and are excluded from git.
@@ -143,6 +159,12 @@ rotated.
   after the new token is saved, so an interrupted reconnect is visible in the
   UI. Without the button, revoke manually at
   <https://myaccount.google.com/permissions> and sign in again.
+- **Manage Google account** (same card): **"Revoke Google access"** revokes the
+  grant at the same endpoint and clears the local token, keeping the profile
+  folder so the account can be reconnected; **"Remove account"** (confirmation
+  required) revokes best-effort and deletes `voice/accounts/accountN`, moving
+  the active account to the next remaining profile (voices, models and settings
+  are not touched).
 - `voice/tools/smoke_oauth_scopes.py` is the headless regression test for this
   policy (requested list, flow/auth URL, helpers, fake-token inspection, UI
   section). Fresh browser consent itself cannot be automated and requires a
@@ -175,6 +197,14 @@ rotated.
 - The app downloads release assets, models and drivers over HTTPS from the
   URLs listed in `vl/catalog.py` and `THIRD_PARTY.md`; the base-models and demo
   voice archives are verified by size/SHA-256 where the catalog provides it.
+- **Update checks** (`vl/updater.py`) send a single GET to
+  `https://api.github.com/repos/AkitaFI/VirtualLive/releases/latest` (generic
+  User-Agent, no user data) at most once per 24 h when enabled, or on "Check
+  now"; the response is cached locally in `cache/ui_settings.json`. The Windows
+  installer is downloaded only when you click "Download & install", verified by
+  size and by SHA-256 against the release `SHA256SUMS.txt` when present (a
+  mismatch deletes the file), and is never run silently without your click.
+  Linux/macOS only save the file to `cache/updates/` and show its path.
 
 ## Supply chain
 
@@ -188,7 +218,9 @@ rotated.
   documented exception — review it when upgrading the runtime.
 - Release artifacts are built by GitHub Actions from the tagged commit; the
   workflow only adds its own files to the release and never deletes existing
-  assets. `SHA256SUMS.txt` covers the built binaries.
+  assets. `SHA256SUMS.txt` covers the built binaries. The in-app updater
+  verifies a downloaded installer against that file (SHA-256) before offering
+  to run it, and rejects/removes a mismatch.
 - Vendored Deep-Live-Cam source under `faceswap/dlc/` is committed to this
   repository (not downloaded at build time) and is covered by the same tagged
   source; the upstream license is kept at `faceswap/dlc/LICENSE`. Changes to
@@ -205,9 +237,10 @@ rotated.
   only elevated step is the official VB-Cable/BlackHole installer.
 - Download installers only from
   <https://github.com/AkitaFI/VirtualLive/releases>.
-- If you no longer need a Colab account profile, delete
-  `voice/accounts/accountN/` and revoke the app's access in your Google
-  account.
+- If you no longer need a Colab account profile, use Install tab → **Manage
+  Google account** → **"Revoke Google access"** or **"Remove account"** (or
+  delete `voice/accounts/accountN/` yourself and revoke the app's access in your
+  Google account).
 - Do not use VirtualLive to impersonate people or to process someone else's
   voice/face without consent; that may be illegal and is against platform
   rules.

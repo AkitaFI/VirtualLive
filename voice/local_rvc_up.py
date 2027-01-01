@@ -41,6 +41,13 @@ PORT = int(os.environ.get("RVC_LOCAL_PORT", "8767"))
 # Default calibration for RVC v2 voices: +12 semitones, full feature index.
 DEFAULT_PITCH = float(os.environ.get("RVC_PITCH", "12"))
 DEFAULT_INDEX_RATE = float(os.environ.get("RVC_INDEX_RATE", "1.0"))
+# ONNX Runtime intra-op threads (0 = auto: min(cpu_count, 8) inside rvc_onnx).
+# Local PC: use all available cores up to 8 so inference is as fast as the
+# GPU/DML path allows and the CPU fallback does not crawl.  Override RVC_THREADS.
+THREADS = int(os.environ.get("RVC_THREADS", "0") or 0)
+# Warmup seconds at startup: one dummy chunk warms the ONNX kernels/DML
+# shaders so the first real chunk is fast (measured: ~1-8 s on cold DML).
+WARMUP_SEC = float(os.environ.get("RVC_WARMUP_SEC", "0.8"))
 
 
 def _get(url: str, timeout: float = 3.0) -> dict | None:
@@ -63,7 +70,8 @@ def port_free(port: int) -> bool:
 
 def _registry_default() -> str:
     try:
-        with open(os.path.join(VOICES, "voices.json"), encoding="utf-8") as f:
+        # utf-8-sig tolerates a BOM written by older builds / hand edits.
+        with open(os.path.join(VOICES, "voices.json"), encoding="utf-8-sig") as f:
             reg = json.load(f)
         if isinstance(reg, dict):
             return str(reg.get("default") or "")
@@ -111,26 +119,57 @@ def server_alive(port: int) -> bool:
 
 
 def ensure_voice(port: int, want: str) -> None:
-    """If a healthy server runs a different voice than requested, switch it."""
+    """If a healthy server runs a different voice than requested, switch it.
+
+    Bounded: POST /voice with RVC_SWITCH_TIMEOUT (default 45 s) and then wait
+    (through /health, which reports ``switching``) until the new voice is live.
+    A healthy server on the right voice is a no-op (fast start/stop cycles do
+    not reload models).
+    """
     if not want:
         return
-    info = _get("http://127.0.0.1:%d/health" % port)
+    base = "http://127.0.0.1:%d" % port
+    info = _get(base + "/health", timeout=6.0)
     if not info or not info.get("ready"):
         return
     cur = info.get("voice")
-    if cur == want:
+    if cur == want and not info.get("switching"):
         print("local server already on voice=%s" % cur, flush=True)
         return
     try:
+        timeout = float(os.environ.get("RVC_SWITCH_TIMEOUT", "45") or 45)
+    except ValueError:
+        timeout = 45.0
+    t0 = time.time()
+    try:
         req = urllib.request.Request(
-            "http://127.0.0.1:%d/voice?id=%s" % (port, urllib.parse.quote(want)),
+            base + "/voice?id=%s" % urllib.parse.quote(want),
             data=b"", method="POST", headers={"Content-Length": "0"})
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             res = json.loads(r.read().decode("utf-8", "replace"))
         if res.get("ok"):
-            print("switched local server voice -> %s" % res.get("voice"), flush=True)
+            print("switched local server voice -> %s in %.2fs" %
+                  (res.get("voice"), time.time() - t0), flush=True)
+        else:
+            print("WARN: local server refused voice %s: %s" % (want, res.get("error")), flush=True)
+            return
     except Exception as exc:  # noqa: BLE001
         print("WARN: could not switch local server to %s: %r" % (want, exc), flush=True)
+        return
+    # wait for /health to confirm (the server reports switching/switch_error)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        info = _get(base + "/health", timeout=6.0)
+        if info and info.get("ready"):
+            if info.get("voice") == want and not info.get("switching"):
+                print("local server confirmed voice=%s (%.2fs)" % (want, time.time() - t0), flush=True)
+                return
+            if not info.get("switching") and info.get("voice") != want:
+                print("WARN: local server stayed on voice=%s (%s)" %
+                      (info.get("voice"), info.get("switch_error") or "?"), flush=True)
+                return
+        time.sleep(0.25)
+    print("WARN: local server did not confirm voice %s within %.0fs" % (want, timeout), flush=True)
 
 
 def _missing_base_models() -> list[str]:
@@ -180,6 +219,10 @@ def main() -> int:
         return 0
 
     env = dict(os.environ)
+    # Threads / warmup are passed explicitly so the server log shows them and
+    # the env is inherited by the detached server (OMP threads for CPU fallback).
+    env["RVC_THREADS"] = str(THREADS)
+    env.setdefault("OMP_NUM_THREADS", str(THREADS or min(os.cpu_count() or 4, 8)))
     # onnxruntime-gpu needs the CUDA/cuDNN DLLs bundled with torch on Windows;
     # on POSIX LD_LIBRARY_PATH plays the same role (harmless if torch is absent).
     torch_lib = None
@@ -209,7 +252,7 @@ def main() -> int:
              "--voices-dir", VOICES, "--models-dir", VOICE, "--voice", want,
              "--block", "0.5", "--context", "0.32", "--fade", "0.03",
              "--pitch", str(DEFAULT_PITCH), "--index-rate", str(DEFAULT_INDEX_RATE),
-             "--index-device", "auto"],
+             "--index-device", "auto", "--threads", str(THREADS)],
             cwd=HERE, stdout=out, stderr=subprocess.STDOUT, env=env, **kw)
     except Exception as exc:  # noqa: BLE001
         print("ERROR: could not launch local server: %r" % (exc,), flush=True)
@@ -221,11 +264,16 @@ def main() -> int:
         info = _get("http://127.0.0.1:%d/health" % PORT)
         if info and info.get("ready"):
             ensure_voice(PORT, want)
-            print("READY: http://127.0.0.1:%d (voice=%s)" % (PORT, info.get("voice")), flush=True)
+            final = _get("http://127.0.0.1:%d/health" % PORT) or info
+            if final.get("voice") != want and not final.get("switching"):
+                print("WARN: local server ready on voice=%r (wanted %r); continuing" %
+                      (final.get("voice"), want), flush=True)
+            print("READY: http://127.0.0.1:%d (voice=%s providers=%s)" %
+                  (PORT, final.get("voice"), ",".join(final.get("providers") or [])), flush=True)
             return 0
         if proc.poll() is not None:
             break
-        time.sleep(1.5)
+        time.sleep(0.5)
     try:
         tail = open(LOG, encoding="utf-8", errors="replace").read()[-1500:]
     except Exception:  # noqa: BLE001

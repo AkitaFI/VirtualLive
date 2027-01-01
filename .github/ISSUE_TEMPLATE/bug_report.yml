@@ -1,0 +1,131 @@
+name: "🐞 Bug report / Сообщение об ошибке"
+description: "Something in VirtualLive does not work as expected. / Что-то в VirtualLive работает не так."
+title: "[Bug] "
+labels: ["bug"]
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill in as much as you can — it makes
+        fixing it much faster. / Спасибо, что сообщаете об ошибке! Заполните, что сможете — так её
+        будет проще воспроизвести и исправить.
+
+        **Do not report security vulnerabilities here** — use GitHub Security Advisories privately
+        (see [SECURITY.md](https://github.com/AkitaFI/VirtualLive/blob/main/SECURITY.md)).
+        / **Не сообщайте здесь об уязвимостях** — используйте приватные GitHub Security Advisories
+        (см. [SECURITY.md](https://github.com/AkitaFI/VirtualLive/blob/main/SECURITY.md)).
+
+        **Never paste secrets or personal data** into a public issue: OAuth tokens,
+        `voice/accounts/**`, e-mail addresses, keyring files, personal photos/videos, other people's
+        voices/faces, Windows user paths. Redact them first.
+        / **Никогда не вставляйте в публичную issue секреты и личные данные**: OAuth-токены,
+        `voice/accounts/**`, e-mail, keyring-файлы, личные фото/видео, чужие голоса/лица, пути
+        `C:\Users\<имя>`. Сначала скройте/замените их.
+
+  - type: input
+    id: version
+    attributes:
+      label: "Version / Версия"
+      description: "Shown in the sidebar (vX.Y.Z) and in Install tab → About. / Показана в боковой панели (vX.Y.Z) и во вкладке «Установка» → «О программе»."
+      placeholder: "v1.2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "Operating system / Операционная система"
+      options:
+        - "Windows 10/11 (x64)"
+        - "macOS (Apple Silicon / arm64)"
+        - "macOS (Intel / x64)"
+        - "Linux (x64)"
+        - "Other / Другое"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: "Component / Компонент"
+      options:
+        - "Voice / Голос (RVC)"
+        - "Voice training / Обучение голоса"
+        - "Face swap / Замена лиц"
+        - "Install: models, voices, drivers / Установка: модели, голоса, драйверы"
+        - "Updates / Обновления"
+        - "Colab account / Google-аккаунт"
+        - "MCP / CLI / Other / Другое"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: "Mode / Режим"
+      description: "Where the processing was running. / Где шла обработка."
+      options:
+        - "Colab T4"
+        - "Local GPU / CPU (Локально)"
+        - "Auto"
+        - "Not applicable / Не применимо"
+    validations:
+      required: false
+
+  - type: textarea
+    id: what
+    attributes:
+      label: "What you did / Что вы делали"
+      description: "Exact steps, buttons, options, the voice or file used. / Точные шаги, кнопки, настройки, какой голос/файл использовали."
+      placeholder: "1. Open the Install tab...\n2. Click ...\n3. Select ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Expected behaviour / Ожидаемое поведение"
+      placeholder: "What should have happened. / Что должно было произойти."
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: "Actual behaviour / Фактическое поведение"
+      description: "What happened instead: error text, timing, whether it hung or stopped. / Что произошло: текст ошибки, время, зависло или остановилось."
+      placeholder: "It stopped after ... and the log showed ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Logs / Логи"
+      description: "Relevant excerpt from voice/logs/launcher.log, logs/, faceswap/logs/; on Windows the installer log %TEMP%\\Setup Log*.txt. Redact tokens, e-mails and personal paths first. / Нужный фрагмент из voice/logs/launcher.log, logs/, faceswap/logs/; на Windows — %TEMP%\\Setup Log*.txt. Сначала уберите токены, e-mail и личные пути."
+      placeholder: "Paste the lines around the error here / Вставьте строки вокруг ошибки"
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: "Screenshots / Скриншоты"
+      description: "Drag & drop screenshots here (UI problems, error dialogs). / Перетащите скриншоты сюда (проблемы интерфейса, окна ошибок)."
+      placeholder: "Screenshots... / Скриншоты..."
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Before submitting / Перед отправкой"
+      options:
+        - label: "I removed OAuth tokens, e-mail addresses, keyring files, voice/accounts and personal media from my logs and screenshots. / Я убрал(а) из логов и скриншотов токены, e-mail, keyring-файлы, voice/accounts и личные медиа."
+          required: true
+        - label: "I checked the README / Troubleshooting section and existing issues. / Я проверил(а) README / «Решение проблем» и существующие issue."
+          required: false
+        - label: "This is not a security vulnerability (security reports go privately to GitHub Security Advisories). / Это не уязвимость (об уязвимостях сообщают приватно через GitHub Security Advisories)."
+          required: true

@@ -57,7 +57,10 @@ def _empty_registry() -> dict:
 
 def load_registry() -> dict:
     try:
-        with open(REGISTRY, encoding="utf-8") as f:
+        # utf-8-sig: accept a UTF-8 BOM (PowerShell 5.1 Set-Content -Encoding utf8
+        # and hand-edited files often have one); plain utf-8 would silently fall
+        # back to an empty registry and hide every installed voice.
+        with open(REGISTRY, encoding="utf-8-sig") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return _empty_registry()

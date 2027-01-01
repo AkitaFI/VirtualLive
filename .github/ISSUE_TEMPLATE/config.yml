@@ -1,0 +1,17 @@
+# VirtualLive issue chooser.
+# Bug reports and feature requests use the templates in this directory.
+# Security problems must be reported privately — never as a public issue.
+blank_issues_enabled: false
+contact_links:
+  - name: "🔐 Security report (private) / Уязвимость (приватно)"
+    url: "https://github.com/AkitaFI/VirtualLive/security/advisories/new"
+    about: "Do not open a public issue for vulnerabilities. Report privately via GitHub Security Advisories; see SECURITY.md. / Не открывайте публичную issue для уязвимостей — сообщите приватно; см. SECURITY.md."
+  - name: "🛡 Security policy & scope / Политика безопасности"
+    url: "https://github.com/AkitaFI/VirtualLive/blob/main/SECURITY.md"
+    about: "What is in scope, how we handle reports, secret handling, hardening tips. / Что входит в область, как мы обрабатываем отчёты, хранение секретов, советы по защите."
+  - name: "🔑 Account, tokens and privacy / Аккаунты, токены и приватность"
+    url: "https://github.com/AkitaFI/VirtualLive/blob/main/PRIVACY.md"
+    about: "How Google sign-in is stored, no data collection, how to revoke or remove an account. / Как хранится вход Google, отсутствие сбора данных, как отозвать или удалить аккаунт."
+  - name: "📖 Documentation & troubleshooting / Документация и решение проблем"
+    url: "https://github.com/AkitaFI/VirtualLive/blob/main/README.md"
+    about: "README (EN), README_RU.md (RU), installation, updates, Google Drive FAQ, limitations. / README (EN), README_RU.md (RU), установка, обновления, FAQ про Google Диск, ограничения."

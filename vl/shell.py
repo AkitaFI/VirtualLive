@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import traceback
 
 import customtkinter as ctk
@@ -68,6 +69,60 @@ class VirtualLiveShell(ctk.CTk):
         i18n.on_change(self._on_language_changed)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(120, lambda: self.show_tab("voice"))
+        self.after(1200, self._auto_check_updates)
+
+    # ------------------------------------------------------------ updates
+    def _auto_check_updates(self) -> None:
+        """Background startup update check (only when enabled and due)."""
+        try:
+            from . import updater
+            if not updater.should_auto_check():
+                return
+        except Exception:  # noqa: BLE001
+            return
+
+        def work() -> None:
+            info: dict = {}
+            try:
+                from . import updater
+                info = updater.auto_check_startup(force=False) or {}
+            except Exception:  # noqa: BLE001
+                return
+            if info and info.get("ok") and info.get("has_update"):
+                self._pending_update = info
+                try:
+                    self.after(0, lambda: self._show_update_pill(info))
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=work, name="vl-update-check", daemon=True).start()
+
+    def _show_update_pill(self, info: dict) -> None:
+        """Non-blocking notice in the sidebar: a new version is available."""
+        try:
+            v = info.get("latest") or "?"
+            text = i18n.t("shell.update_available", version=v)
+            if hasattr(self, "_ver_lbl") and self._ver_lbl.winfo_exists():
+                self._ver_lbl.configure(text="v%s  ·  %s" % (paths.APP_VERSION, text))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._set_status(i18n.t("shell.update_available", version=info.get("latest") or "?"),
+                             WARN)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_version_click(self) -> None:
+        if self._pending_update:
+            self.show_tab("install")
+            return
+        self.show_tab("install")
+        try:
+            tab = self._tabs.get("install")
+            if tab is not None and hasattr(tab, "check_updates_now"):
+                self.after(250, getattr(tab, "check_updates_now"))
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ UI
     def _build(self) -> None:
@@ -159,6 +214,12 @@ class VirtualLiveShell(ctk.CTk):
         self._ver_lbl = ctk.CTkLabel(foot, text="v" + paths.APP_VERSION, text_color=theme.DIM_2,
                                      font=_font(10), anchor="w")
         self._ver_lbl.grid(row=3, column=0, sticky="w", pady=(0, 4))
+        try:  # click the version to check for updates / open the Install tab
+            self._ver_lbl.bind("<Button-1>", lambda _e: self._on_version_click())
+            self._ver_lbl.configure(cursor="hand2")
+        except Exception:  # noqa: BLE001
+            pass
+        self._pending_update: dict = {}
         self._github_btn = widgets.PillButton(
             foot, text=i18n.t("shell.github"), height=32, corner_radius=16,
             fg_color="transparent", hover_color=theme.BTN_GHOST_HOVER, text_color=theme.DIM,

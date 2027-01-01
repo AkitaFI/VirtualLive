@@ -15,6 +15,8 @@ VirtualLive/
 │   ├── catalog.py         # каталог голосов и моделей
 │   ├── installer.py       # установка драйверов/моделей/голосов без UI (логика)
 │   ├── install_tab.py     # вкладка «Установка»
+│   ├── updater.py         # проверка/скачивание/установка обновлений (GitHub Releases)
+│   ├── smoke_updater.py   # smoke-тест апдейтера и карточек «Обновления»/«Аккаунт»
 │   └── shell.py           # окно VirtualLive: сайдбар + три вкладки
 ├── voice/                 # движок и UI голоса (RVC v2 ONNX + Colab T4 + локально)
 │   ├── voice_tab.py       # VoiceTab(ctk.CTkFrame)  — встраиваемая вкладка «Голос»
@@ -22,7 +24,10 @@ VirtualLive/
 │   ├── colab_runtime.py   # Colab: аккаунты, T4, туннель, bootstrap, голоса
 │   ├── server_streaming.py, rvc_onnx.py, local_rvc_up.py, ...
 │   ├── rvc-client-rs/     # Rust-клиент (микрофон → сервер → виртуальный кабель)
-│   └── tools/login_helper.py  # OAuth вход в Google-аккаунт (loopback)
+│   └── tools/
+│       ├── login_helper.py  # OAuth вход в Google-аккаунт (loopback)
+│       ├── account_admin.py # отзыв доступа / удаление аккаунта (Install tab)
+│       └── smoke_*.py       # smoke-тесты (oauth_scopes, accounts_admin, linux_audio, …)
 ├── faceswap/              # движок и UI замены лиц (InsightFace/inswapper + DLC-пайплайн)
 │   ├── fs_tab.py          # FaceSwapTab(ctk.CTkFrame) — вкладка «Замена лиц»
 │   ├── engine.py, webcam_live.py, fs_service.py, shared_backend.py, ...
@@ -35,7 +40,10 @@ VirtualLive/
 ├── docs/                  # документация, лицензии
 ├── packaging/             # Inno Setup (.iss), .deb, .pkg/.dmg, скрипты сборки
 ├── scripts/               # aux-скрипты (установка вирт. кабеля Linux и т.п.)
-├── .github/workflows/     # CI: сборка релизов для Windows/Linux/macOS
+├── .github/
+│   ├── workflows/         # CI: сборка релизов для Windows/Linux/macOS
+│   ├── ISSUE_TEMPLATE/    # bug_report.yml, feature_request.yml, config.yml (EN/RU)
+│   └── PULL_REQUEST_TEMPLATE.md
 ├── cloud-pack/voice/      # базовые модели RVC (contentvec/rmvpe/mel_basis) — НЕ в git,
 │                          #   скачиваются вкладкой «Установка» (или кладутся вручную)
 ├── voice/voices/          # установленные голоса (НЕ в git; в репо только voices.json)
@@ -49,6 +57,36 @@ VirtualLive/
 В установленной сборке та же раскладка: корень приложения — папка, где лежит
 `app.py`. Все данные (голоса, аккаунты, модели, логи, settings) пишутся в
 пределах корня приложения (пользователь имеет права на запись).
+
+## Архитектура: Rust и Python (что где работает)
+
+VirtualLive — **смешанное Rust + Python приложение**, а не «полностью на Rust»:
+
+* **Rust** — лаунчер Windows `VirtualLive.exe` (`packaging/launcher-rs`:
+  крошечный GUI-лаунчер, запускающий `runtime\python\pythonw.exe app.py`,
+  логики приложения в нём нет) и RVC-аудиоклиент `rvc-client`
+  (`voice/rvc-client-rs`: захват микрофона, лёгкий DSP, HTTP к RVC-серверу,
+  вывод в виртуальный кабель). Клиент используется по умолчанию ради низкого
+  потребления CPU/RAM на ПК (~10 МБ ОЗУ против ~100 МБ у Python-фолбэка
+  `voice/client_rvc.py`); в логе — строка «Rust, ~10 МБ ОЗУ».
+* **Python 3.11** (встроенный runtime) — интерфейс, вкладка «Установка» и сами
+  движки голоса/замены лиц (ONNX Runtime, InsightFace, вендоренный
+  Deep-Live-Cam, менеджер обучения). Тяжёлый ИИ-стек остаётся в Python.
+
+Ресурсы:
+
+* **Colab-режим** — тяжёлый инференс (RVC, замена лиц, обучение) идёт на T4;
+  на ПК работают только UI, Rust-клиент и HTTP/SSH-туннель. Фото/видео для
+  замены лиц передаются на T4 и обратно по тому же туннелю. Веб-камера всегда
+  локальная (через Colab +~1 с на кадр).
+* **Локальный режим** — те же ONNX-модели на GPU ПК (DirectML/CUDA/CoreML) или
+  CPU. Загрузка моделей голоса ≈5–10 с (≈7 с в dev-логе), замена лиц — ≈10 с
+  при первом использовании, затем модели переиспользуются. `--threads`
+  (`RVC_THREADS`) ограничивает intra-op потоки ONNX Runtime; на Colab
+  выставляется `OMP_NUM_THREADS=8`.
+* **Остановка** — «■ Стоп» останавливает голосовой клиент и используемую им
+  сессию; после ручной остановки автоперезапуск/автопереподключение не идут.
+  Rust-клиент завершается и по Ctrl+C при ручном запуске.
 
 ## Пути
 
@@ -410,11 +448,102 @@ legacy-режиме `dlc_look`. Затем `fs_bootstrap.py` поднимает 
    после успеха обновить оба списка. Пояснение: «Нужен хотя бы один
    Google-аккаунт с доступом к Colab; аккаунты не входят в сборку, вы
    входите сами». Ссылка на страницу входа.
-6. **О программе**: версия, ссылка на GitHub, лицензия, папки (открыть),
-   «Проверить обновления» не обязательно.
+   * **Google permissions (Colab only)** — read-only проверка сохранённых
+     scope'ов (`oauth_inspect`) + «Reconnect Google (Colab only)»
+     (`login_helper --revoke-old`).
+   * **Manage Google account** — селектор аккаунта, «Revoke Google access»
+     (`account_admin.revoke_access`: отзыв гранта + очистка локального токена,
+     профиль остаётся с маркером «ожидает входа») и «Remove account»
+     (`account_admin.remove_account(revoke=True)`: подтверждение → best-effort
+     стоп сессии → отзыв гранта → удаление `voice/accounts/accountN` →
+     переключение active на следующий аккаунт с токеном). Голоса/модели/
+     настройки не трогаются.
+6. **Обновления** (карточка между «Аккаунтами» и «О программе»):
+   переключатель «Проверять обновления автоматически (раз в сутки)»,
+   «Проверить обновления», строка текущей версии, состояние
+   (последняя/доступна vX.Y.Z/не удалось), краткие заметки релиза и кнопка
+   «Скачать и установить {версия}» + «Страница релиза». См. раздел
+   «Обновления (`vl/updater.py`)».
+7. **О программе**: версия, ссылка на GitHub, лицензия, папки (открыть).
 
 Все долгие действия — в отдельных потоках, UI не блокируется; прогресс и
 логи в виджетах; отмена загрузок; ошибки показывать текстом (messagebox).
+
+### Обновления (`vl/updater.py`)
+
+Публичный контракт (используется `vl/install_tab.py` и `vl/shell.py`):
+
+```python
+current_version() -> str
+parse_version(v) / is_newer(a, b) -> bool
+auto_check_enabled() / set_auto_check(bool)       # умолчание ON
+auto_download_enabled() / set_auto_download(bool)  # умолчание OFF
+should_auto_check() -> bool                       # с учётом 24-часового кэша и backoff
+check_for_update(force=False, timeout=8.0, _fetch=None) -> dict
+auto_check_startup(force=False) -> dict
+cached_update() -> dict
+installer_asset(info) -> dict | None              # выбор ассета под ОС
+download_update(info, progress=None, cancel=None, log=None,
+                timeout=180, retries=3) -> dict    # докачка, размер, SHA-256
+apply_update(path) -> dict                        # Windows: запуск /SILENT; иначе ошибка
+release_page(info=None) -> str
+```
+
+* Источник — GitHub Releases API (`https://api.github.com/repos/AkitaFI/VirtualLive/releases/latest`);
+  переопределяется `VL_UPDATE_API` (тесты/зеркало). Никаких данных
+  пользователя не отправляется; User-Agent общий.
+* Кэш — `cache/ui_settings.json`, ключ `update_cache`: успешный ответ 24 ч,
+  ошибка — 1 ч (retry-after). Настройки — `auto_check_updates` (умолчание
+  `True`), `auto_download_updates` (умолчание `False`). Приоритет:
+  `VL_AUTO_UPDATE=0` → выбор в UI → `cache/update_prefs.json`, записанный
+  установщиком (задача `autoupdate`, по умолчанию включена) → ON.
+* `download_update`: файл в `cache/updates/<имя>`; докачка `.part`; проверка
+  размера и `SHA256SUMS.txt` релиза (если есть). При несовпадении SHA файл
+  удаляется, возвращается `{ok: False, error: ...}`. Повторный вызов
+  переиспользует уже скачанный проверенный файл.
+* `apply_update` (Windows): запускает установщик с
+  `/SILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=desktopicon,startmenuicon[,autoupdate]`
+  (задача `autoupdate` — по текущей настройке) и возвращает управление; UI
+  закрывает окно, чтобы установщик мог заменить файлы. Установщик сохраняет
+  `voice/voices/voices.json`, аккаунты, модели, настройки и при тихой
+  установке — существующий `cache/update_prefs.json`. На Linux/macOS
+  `apply_update` не запускает установку: файл остаётся в `cache/updates/`,
+  UI показывает путь и ссылку на релиз.
+* Триггер автопроверки: `InstallTab` при создании (`after(700,
+  _maybe_auto_check_updates)`); `vl/shell.py` также вызывает
+  `auto_check_startup()` в фоне при старте (если включено и не истёк кэш) и
+  показывает уведомление в сайдбаре/статусе. Ручная проверка — кнопкой или
+  кликом по версии в сайдбаре. После установки/запуска — только уведомление,
+  без автоматической установки.
+* `vl/smoke_updater.py` — headless-тест: сравнение версий, кэш, ошибки,
+  переключатель/приоритеты, скачивание с локального HTTP-сервера + SHA,
+  отклонение подмены, UI-карточки EN/RU, состояние «нет аккаунтов».
+
+### Управление аккаунтами (`voice/tools/account_admin.py`)
+
+```python
+account_summary(n, *, accounts_root=None, wc=None, oauth_inspect=None) -> dict
+revoke_access(n, *, accounts_root=None, revoke_fn=None, clear_token=True) -> dict
+remove_account(n, *, revoke=True, accounts_root=None, revoke_fn=None,
+               stop_session_fn=None) -> dict
+```
+
+* `revoke_access`: POST `https://oauth2.googleapis.com/revoke` (переопределяется
+  `VL_OAUTH_REVOKE_URL` для тестов); `HTTP 400 invalid_token` считается
+  успехом. При успехе очищает локальный токен (опция `oauth_5ftoken` в
+  `keyring_pass.cfg`, legacy `token.json`, `pending_oauth/`) и пишет
+  `.oauth_reconnect_pending.json`. При сетевой ошибке токен **не** удаляется
+  (`ok=False`).
+* `remove_account`: проверка пути (`realpath` внутри корня аккаунтов,
+  `accountN`, 1..9999) → best-effort стоп сессии (ограничено 15 с) →
+  best-effort отзыв → `shutil.rmtree` → active на наименьший оставшийся
+  аккаунт с токеном (иначе 0/файл `active` удаляется). Возвращает
+  `revoke_ok`/`revoke_error`; удаление выполняется даже при недоступном Google.
+* CLI: `python voice/tools/account_admin.py list|revoke N|remove N
+  [--no-clear|--keep-token]`. `VL_ACCOUNTS_DIR` перенаправляет корень (тесты
+  не трогают реальные профили). `voice/tools/smoke_accounts_admin.py` —
+  регрессионный smoke (keyring/legacy/pending, mocked revoke, remove, active
+  fallback, traversal).
 
 ### Загрузки (`vl/downloads.py`)
 
@@ -433,7 +562,7 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
 ### Каталог (`vl/catalog.py`)
 
 * `VOICE_CATALOG`: список словарей `{id, name, description, url, size, sha256,
-  filename}` — демо-голос из релиза (`.../releases/download/v1.2.0/voice-demo.zip`).
+  filename}` — демо-голос из релиза (`.../releases/download/v1.3.0/voice-demo.zip`).
 * `BASE_MODELS_URL` / `BASE_MODELS_ZIP` (`.../vl-base-models.zip`), ожидаемые
   имена файлов.
 * `FS_MODEL_URLS`: словарь `{filename: (url, size)}` для inswapper/gfpgan/buffalo.
@@ -448,8 +577,20 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   `{localappdata}\Programs\VirtualLive`. Задачи: desktop icon (по умолчанию
   вкл), start menu, «Установить драйвер виртуального кабеля VB-Cable» (по
   умолчанию вкл; запускает официальный установщик, скачанный заранее или
-  скачиваемый из `[Code]`), после — вопрос о перезагрузке. `[Run]` — запуск
+  скачиваемый из `[Code]`), после — вопрос о перезагрузке; «Проверять
+  обновления автоматически» (`autoupdate`, по умолчанию вкл; в
+  `CurStepChanged(ssPostInstall)` пишет `{app}\cache\update_prefs.json`, при
+  тихом обновлении существующий файл сохраняется). `[Run]` — запуск
   `app.py` через `VirtualLive.exe` (лаунчер) после установки.
+  **Обновление поверх установленной версии** сохраняет пользовательские
+  данные: рекурсивный `[Files]` исключает `voice\voices\voices.json`, а сам
+  реестр голосов кладётся отдельной строкой `onlyifdoesntexist
+  uninsneveruninstall`; `voice/accounts`, `voice/voices/<id>`,
+  `faceswap/models`, `voice/settings.json`, `cache/` в `dist` не входят и не
+  удаляются.
+  `packaging/windows/build.ps1` пишет staged `voices.json` без BOM
+  (`UTF8Encoding($false)`), `voice/voices.py::load_registry` читает
+  `utf-8-sig`.
 * `dist/win/VirtualLive/` (стадия): `app.py`, `vl/`, `voice/`, `faceswap/`,
   `assets/`, `runtime/python/...` (PBS 3.11 + pip deps + `runtime/bin/rvc-client.exe`).
   В `dist` НЕ кладём `cloud-pack/`, `faceswap/models/`, голоса, аккаунты.
@@ -509,9 +650,9 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   Windows-раннер может собрать Inno (choco install innosetup / или ISCC уже
   есть? GitHub windows-latest имеет Inno Setup? Обычно нет; `choco install
   innosetup -y`). Локально Inno 6 из Antigravity — для теста.
-* Релиз `v1.2.0` ассеты: `VirtualLive-Setup-1.2.0.exe`,
-  `VirtualLive-1.2.0-linux-x64.tar.gz`, `VirtualLive-1.2.0-linux-amd64.deb`,
-  `VirtualLive-1.2.0-macos-arm64.dmg`, `VirtualLive-1.2.0-macos-x64.dmg` (если
+* Релиз `v1.3.0` ассеты: `VirtualLive-Setup-1.3.0.exe`,
+  `VirtualLive-1.3.0-linux-x64.tar.gz`, `VirtualLive-1.3.0-linux-amd64.deb`,
+  `VirtualLive-1.3.0-macos-arm64.dmg`, `VirtualLive-1.3.0-macos-x64.dmg` (если
   соберётся), `vl-base-models.zip`, `voice-demo.zip`, `SHA256SUMS.txt`.
 
 ### Локализация и брендинг
@@ -531,11 +672,31 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   проверены базово; Windows проверен).
 * `LICENSE` — **AGPL-3.0** (полный текст, идентичен `faceswap/dlc/LICENSE`;
   ранее был GPL-3.0), `NOTICE.md` (происхождение DLC, переход GPL-3.0 →
-  AGPL-3.0, модели не входят), `THIRD_PARTY.md`, `PRIVACY.md`, `SECURITY.md`,
-  `CONTRIBUTING.md` (кратко), `.gitignore` (уже есть, расширить; включает
-  `faceswap/dlc_bundle.zip`). В README и THIRD_PARTY — явно указывать, что
-  замена лиц использует вендоренный Deep-Live-Cam 2.2 (AGPL-3.0), а старые
-  формулировки «только идеи / код не включён» недопустимы.
+  AGPL-3.0, модели не входят, «no warranty / no data collection / ваша
+  ответственность»), `THIRD_PARTY.md` (в §4 — сервисы, включая GitHub
+  Releases API для апдейтера), `PRIVACY.md` (разделы «No data collection /
+  no telemetry», «Responsibility for use», обновления и управление
+  аккаунтами), `SECURITY.md` (приватный отчёт, обновления/апдейтер, отзыв и
+  удаление аккаунтов, «Bugs, accounts and your responsibility»),
+  `CONTRIBUTING.md` (кратко; шаблоны issue/PR), `.gitignore` (уже есть,
+  расширить; включает `faceswap/dlc_bundle.zip`). В README и THIRD_PARTY —
+  явно указывать, что замена лиц использует вендоренный Deep-Live-Cam 2.2
+  (AGPL-3.0), а старые формулировки «только идеи / код не включён»
+  недопустимы. README/README_RU содержат: «Updates / Обновления», «Reporting
+  bugs / Сообщение об ошибке», «License, open source, data and responsibility
+  / Лицензия, открытый код, данные и ответственность», «Why Google Drive is
+  not used / Почему Google Диск не используется» (честно: Drive использовался
+  только в legacy training-ноутбуке для бэкапа чекпоинтов, удалён до v1.0.0;
+  текущий транспорт — SSH-туннель и локальные файл-серверы 19000/19002), а
+  также раздел «Rust и Python: что где работает и сколько ресурсов ест».
+* `.github/ISSUE_TEMPLATE/`: `bug_report.yml` (версия, ОС, компонент, режим,
+  шаги, ожидаемое/фактическое, логи, скриншоты, чекбоксы «убрал секреты» и
+  «это не уязвимость»), `feature_request.yml`, `config.yml`
+  (`blank_issues_enabled: false`; contact links: GitHub Security Advisories,
+  SECURITY.md, PRIVACY.md, README; Discussions НЕ включены — ссылку не
+  добавлять, пока они не включены). `.github/PULL_REQUEST_TEMPLATE.md` —
+  чек-лист (секреты, smoke, документация, AGPL, CHANGELOG). Шаблоны —
+  EN+RU; все относительные ссылки должны существовать.
 
 ## Что нельзя коммитить
 

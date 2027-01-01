@@ -14,7 +14,7 @@
 ; no reboot is offered.
 
 #define MyAppName "VirtualLive"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "VirtualLive contributors"
 #define MyAppURL "https://github.com/AkitaFI/VirtualLive"
 #define MyAppExeName "VirtualLive.exe"
@@ -39,7 +39,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.3.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
@@ -95,12 +95,18 @@ russian.TaskStartMenuIcon=Создать ярлык в меню «Пуск»
 russian.TaskGroupDriver=Виртуальный аудиокабель
 russian.TaskVbCable=Установить драйвер VB-Cable (рекомендуется)
 russian.TaskVbCableHint=Без него игра/Discord не услышит изменённый голос. VB-Cable не входит в установщик: официальный пакет скачивается с vb-audio.com (donationware). Если драйвер уже установлен, он не трогается.
+russian.TaskGroupUpdates=Обновления
+russian.TaskAutoUpdate=Проверять обновления автоматически
+russian.TaskAutoUpdateHint=VirtualLive раз в сутки проверяет GitHub на новую версию и показывает уведомление. Ничего не устанавливается без вашего нажатия; переключатель можно изменить во вкладке «Установка → Обновления».
 english.TaskGroupIcons=Shortcuts
 english.TaskDesktopIcon=Create a desktop shortcut
 english.TaskStartMenuIcon=Create a Start menu shortcut
 english.TaskGroupDriver=Virtual audio cable
 english.TaskVbCable=Install the VB-Cable driver (recommended)
 english.TaskVbCableHint=Required so games/Discord can hear the converted voice. VB-Cable is not bundled: the official package is downloaded from vb-audio.com (donationware). If the driver is already installed it is left untouched.
+english.TaskGroupUpdates=Updates
+english.TaskAutoUpdate=Check for updates automatically
+english.TaskAutoUpdateHint=VirtualLive checks GitHub once a day for a new version and shows a notice. Nothing is installed without your click; you can change this switch in Install → Updates.
 ; --- Run page ---
 russian.LaunchApp=Запустить VirtualLive
 english.LaunchApp=Launch VirtualLive
@@ -128,6 +134,7 @@ english.VbCableOrigin=VB-Cable is donationware by Vincent Burel (vb-audio.com). 
 Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; GroupDescription: "{cm:TaskGroupIcons}"; Flags: checkedonce
 Name: "startmenuicon"; Description: "{cm:TaskStartMenuIcon}"; GroupDescription: "{cm:TaskGroupIcons}"; Flags: checkedonce
 Name: "vbcable"; Description: "{cm:TaskVbCable}"; GroupDescription: "{cm:TaskGroupDriver}"; Flags: checkedonce
+Name: "autoupdate"; Description: "{cm:TaskAutoUpdate}"; GroupDescription: "{cm:TaskGroupUpdates}"; Flags: checkedonce
 
 [Dirs]
 ; Empty data folders so the app can write into its own root right away.
@@ -144,7 +151,14 @@ Name: "{app}\logs"; Permissions: users-modify
 ; --- application sources, launcher and bundled runtime (staged by build.ps1) ---
 ; dist\win\VirtualLive\* already contains VirtualLive.exe (launcher), app.py,
 ; vl\, voice\, faceswap\, assets\, docs\, runtime\.
-Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "*.log,*.pyc,*.pyo,__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs
+; IMPORTANT for upgrades/updates: voice\voices\voices.json is the USER's voice
+; registry (ids/names/epochs).  It must be excluded from the recursive overwrite
+; and installed only when absent, otherwise every upgrade/auto-update would
+; wipe the user's voice library list (the voice folders themselves stay, but
+; the app would show "no voices installed").
+Source: "{#DistDir}\*"; DestDir: "{app}"; Excludes: "*.log,*.pyc,*.pyo,__pycache__,voice\voices\voices.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Empty default registry only for a first install; never overwrite an existing one.
+Source: "{#DistDir}\voice\voices\voices.json"; DestDir: "{app}\voice\voices"; Flags: onlyifdoesntexist uninsneveruninstall
 ; --- top-level docs / licenses ---
 Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -304,9 +318,32 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Rc: Integer;
+  UpdateAuto: Boolean;
+  PrefPath, PrefJson: String;
 begin
   if CurStep = ssPostInstall then
   begin
+    // Auto-update preference chosen on the Tasks page ("Check for updates
+    // automatically", checked by default).  The app reads cache\update_prefs.json
+    // on start; the switch in Install → Updates overrides it afterwards.
+    // On a silent UPGRADE the existing preference is preserved (the old app
+    // wrote it there); a silent first install with the task selected writes it.
+    UpdateAuto := WizardIsTaskSelected('autoupdate');
+    PrefPath := ExpandConstant('{app}\cache\update_prefs.json');
+    if WizardSilent and FileExists(PrefPath) then
+      Log('Auto-update preference: silent upgrade, keeping the existing file')
+    else
+    begin
+      ForceDirectories(ExpandConstant('{app}\cache'));
+      if UpdateAuto then
+        PrefJson := '{"auto_check": true}'
+      else
+        PrefJson := '{"auto_check": false}';
+      if SaveStringToFile(PrefPath, PrefJson, False) then
+        Log('Auto-update preference written: ' + PrefJson)
+      else
+        Log('WARNING: could not write the auto-update preference');
+    end;
     if VbCableFreshlyInstalled then
     begin
       Log('VB-Cable freshly installed; asking about reboot');

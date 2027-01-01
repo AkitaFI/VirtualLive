@@ -74,6 +74,8 @@ desktop.ini
 vl_smoke_*/
 vl_shell_smoke_*/
 vl_train_resume_*/
+vl_smoke_control_*.json
+vl_smoke_ctl_*.json
 vl_ck*/
 tmpl*/
 runner.log

@@ -22,10 +22,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -358,48 +360,295 @@ def server_for_training() -> tuple[str, int]:
 # --------------------------------------------------------------------------- #
 # voice switching
 # --------------------------------------------------------------------------- #
-def sync_and_switch_voice(voice_id: str, server_url: str, account: int, log=None) -> bool:
-    """Make the running server use voice_id (sync files to Colab first when cloud)."""
+# A voice switch must be BOUNDED and observable: the old code waited up to
+# 180 s per POST /voice (x3 retries = up to 9 min) and could leave the UI on
+# "Переключаю голос…" forever.  Loads measured on this PC (DirectML, 4 cores):
+# girl_1 -> girl_2 ≈ 2-5 s, first load ≈ 10 s; a cold Colab T4 GPU load is
+# ~3-8 s + file sync.  45 s is a generous ceiling that still surfaces a hang.
+SWITCH_TIMEOUT_DEFAULT = 45.0
+SWITCH_READY_WAIT_DEFAULT = 8.0
+SWITCH_RETRIES_DEFAULT = 1
+
+
+def _env_float(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float(os.environ.get(name, "") or default)
+    except (TypeError, ValueError):
+        v = default
+    if v != v:  # NaN
+        v = default
+    return max(lo, min(hi, v))
+
+
+def switch_timeout() -> float:
+    """POST /voice timeout (seconds); env RVC_SWITCH_TIMEOUT, default 45 s.
+
+    Low bound 1 s (not 5 s) so tests / slow-network tuning can request a short
+    timeout without waiting 5 s per attempt; the default stays 45 s.
+    """
+    return _env_float("RVC_SWITCH_TIMEOUT", SWITCH_TIMEOUT_DEFAULT, 1.0, 180.0)
+
+
+def switch_ready_wait() -> float:
+    """How long to wait for /health ready before POST /voice; env RVC_SWITCH_READY_WAIT."""
+    return _env_float("RVC_SWITCH_READY_WAIT", SWITCH_READY_WAIT_DEFAULT, 0.0, 60.0)
+
+
+def switch_retries() -> int:
+    """Extra POST attempts on timeout/connection error; env RVC_SWITCH_RETRIES (default 1)."""
+    return int(_env_float("RVC_SWITCH_RETRIES", SWITCH_RETRIES_DEFAULT, 0.0, 3.0))
+
+
+def switch_verify_timeout() -> float:
+    """How long to poll /health after POST /voice; env RVC_SWITCH_VERIFY_TIMEOUT (default 15 s)."""
+    return _env_float("RVC_SWITCH_VERIFY_TIMEOUT", 15.0, 1.0, 120.0)
+
+
+def _post_voice_once(server_url: str, voice_id: str, timeout: float):
+    """One POST /voice -> (ok, status, detail).  Raises nothing.
+
+    status is an HTTP code, or the string "timeout" / "connection".
+    """
+    url = "%s/voice?id=%s" % (server_url.rstrip("/"), urllib.parse.quote(voice_id))
+    req = urllib.request.Request(url, method="POST", data=b"",
+                                 headers={"Connection": "close", "Content-Length": "0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+            code = r.status
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            body = ""
+        detail = body[:300]
+        try:
+            obj = json.loads(body)
+            detail = str(obj.get("error") or body)[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        return False, e.code, detail
+    except Exception as e:  # noqa: BLE001
+        # urllib wraps socket.timeout in URLError(reason=TimeoutError); in
+        # Python 3.10+ urlopen may also raise TimeoutError directly.
+        reason = getattr(e, "reason", e)
+        kind = "timeout" if isinstance(reason, (TimeoutError, socket.timeout)) \
+            or "timed out" in str(e).lower() else "connection"
+        return False, kind, "%s: %s" % (type(e).__name__, e)
+    try:
+        obj = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return False, code, "bad JSON from /voice: %s" % raw[:200]
+    if code == 200 and obj.get("ok"):
+        return True, code, obj
+    return False, code, str(obj.get("error") or raw[:200])
+
+
+def _verify_voice(server_url: str, voice_id: str, timeout: float, log=None) -> tuple[bool, str, dict | None]:
+    """Poll /health until voice_id is active and no switch is running.
+
+    ``timeout`` bounds the poll (default: RVC_SWITCH_VERIFY_TIMEOUT, 15 s; never
+    longer than the switch timeout).  Returns (ok, reason, health).  A newer
+    switch to another voice means this selection was superseded (the server
+    always converges to the latest want).
+    """
+    t0 = time.time()
+    last = None
+    while True:
+        info = ping(server_url, timeout=min(4.0, max(1.0, timeout)))
+        last = info
+        if info and info.get("ready"):
+            cur = str(info.get("voice") or "")
+            switching = bool(info.get("switching"))
+            target = str(info.get("switch_target") or "")
+            if cur == voice_id and not switching:
+                return True, "active", info
+            if switching and target and target != voice_id:
+                return False, "superseded by %s" % target, info
+            if info.get("switch_error"):
+                return False, "server error: %s" % info.get("switch_error"), info
+        if time.time() - t0 >= timeout:
+            if last is None:
+                return False, "server not answering /health", None
+            return False, "voice is still %r (switching=%r target=%r)" % (
+                last.get("voice"), last.get("switching"), last.get("switch_target")), last
+        time.sleep(0.2)
+
+
+def _wait_ready(server_url: str, timeout: float, log=None) -> tuple[dict | None, float]:
+    """Wait until /health reports ready.  Returns (health, waited_seconds)."""
+    t0 = time.time()
+    info = None
+    while True:
+        info = ping(server_url, timeout=min(3.0, max(1.0, timeout)))
+        if info and info.get("ready"):
+            return info, time.time() - t0
+        if time.time() - t0 >= timeout:
+            return info, time.time() - t0
+        time.sleep(0.25)
+
+
+def _cloud_sync_voice(voice_id: str, account: int, log=None) -> tuple[bool, str]:
+    """Bounded pull of the voice files from the PC file server to the Colab VM.
+
+    Mirrors colab_runtime.switch_voice's sync step, but with a bounded
+    vm_exec timeout and stage logging; the POST /voice is done separately by
+    sync_and_switch_voice with a bounded HTTP timeout.
+    """
     def say(m):
         if log:
             log(m)
 
-    # Already serving it? Nothing to do (and never resync an active voice).
-    info = ping(server_url)
-    if info and info.get("voice") == voice_id:
-        say("Сервер уже на голосе «%s»." % voice_id)
+    voice_files = tuple(getattr(wc, "VOICE_FILES", ()) or
+                        ("voice.onnx", "index.npy", "rvc.json", "meta.json", "reference.wav"))
+    voices_dir = getattr(wc, "VOICES_DIR", os.path.join(HERE, "voices"))
+    http_port = int(getattr(wc, "HTTP_PORT", 19000))
+    vdir = os.path.join(voices_dir, voice_id)
+    files = {}
+    for fn in voice_files:
+        p = os.path.join(vdir, fn)
+        if os.path.isfile(p):
+            files[fn] = os.path.getsize(p)
+    if "voice.onnx" not in files or "index.npy" not in files:
+        return False, "voice %r is not installed locally (%s)" % (voice_id, vdir)
+    n = int(account or wc.active_account() or 0)
+    if not n:
+        return False, "no active Colab account"
+    timeout = _env_float("RVC_CLOUD_SYNC_TIMEOUT", 240.0, 30.0, 600.0)
+    script = (
+        "import json, os, urllib.parse, urllib.request\n"
+        "vid = %s\n"
+        "files = %s\n"
+        "d = '/content/voices/' + vid\n"
+        "os.makedirs(d, exist_ok=True)\n"
+        "base = 'http://127.0.0.1:%d/voice/voices/' + urllib.parse.quote(vid) + '/'\n"
+        "for fn, want in files.items():\n"
+        "    dst = os.path.join(d, fn)\n"
+        "    if os.path.isfile(dst) and os.path.getsize(dst) == want:\n"
+        "        print('SKIP', fn); continue\n"
+        "    tmp = dst + '.part'\n"
+        "    with urllib.request.urlopen(base + fn, timeout=120) as r, open(tmp, 'wb') as f:\n"
+        "        while True:\n"
+        "            b = r.read(1 << 20)\n"
+        "            if not b: break\n"
+        "            f.write(b)\n"
+        "    if os.path.getsize(tmp) != want:\n"
+        "        raise SystemExit('size mismatch for ' + fn)\n"
+        "    os.replace(tmp, dst)\n"
+        "    print('GOT', fn, want)\n"
+        "print('SYNCED', vid)\n" % (json.dumps(voice_id), json.dumps(files), http_port)
+    )
+    t0 = time.time()
+    out = wc.vm_exec(n, script, timeout=timeout, retries=1)
+    dt = time.time() - t0
+    if "SYNCED" in (out or ""):
+        say("[switch] cloud sync ok in %.1fs" % dt)
+        return True, "synced in %.1fs" % dt
+    return False, "cloud sync failed after %.1fs: %s" % (dt, (out or "").strip()[-200:])
+
+
+def sync_and_switch_voice(voice_id: str, server_url: str, account: int, log=None) -> bool:
+    """Make the running server use voice_id (sync files to Colab first when cloud).
+
+    Robust and bounded:
+      * /health is checked first: if the server already serves voice_id, return
+        immediately (no reload, no file sync — important for a live voice).
+      * if the server is still loading another voice, wait for /health ready.
+      * LOCAL: POST /voice with a bounded timeout (RVC_SWITCH_TIMEOUT, default
+        45 s), one retry on timeout/connection error, then verify via /health.
+      * CLOUD: sync voice files with a bounded vm_exec, then the same bounded
+        POST + verify.  (colab_runtime.switch_voice still has a 180 s POST for
+        the bringup path; this helper does not call it.)
+      * every stage logs its duration; a failure reports the exact stage.
+    No locks are held while sleeping/polling.
+    """
+    def say(m):
+        if log:
+            log(m)
+
+    voice_id = (voice_id or "").strip()
+    if not voice_id:
+        say("[switch] empty voice id")
+        return False
+    server_url = (server_url or "").rstrip("/")
+    t_all = time.time()
+    timeout = switch_timeout()
+    say("[switch] target=%s server=%s timeout=%.0fs" % (voice_id, server_url, timeout))
+
+    t0 = time.time()
+    v_timeout = switch_verify_timeout()
+    info = ping(server_url, timeout=max(1.0, min(4.0, timeout)))
+    if info and info.get("ready") and info.get("voice") == voice_id and not info.get("switching"):
+        say("[switch] server already on %r (%.2fs)" % (voice_id, time.time() - t_all))
         return True
-    if server_url.startswith(CLOUD_URL):
-        say("Синхронизирую голос на Colab: %s …" % voice_id)
-        n = int(account or wc.active_account() or 0)
-        if not n or not wc.switch_voice(n, voice_id, log=say):
-            say("Не удалось синхронизировать/переключить голос на Colab.")
-            return False
-        info = ping(server_url)
-        ok = bool(info and info.get("voice") == voice_id)
-        say("Активный голос на сервере: %s" % (info.get("voice") if info else "?"))
+    if info and info.get("ready") and info.get("switching") and info.get("switch_target") == voice_id:
+        say("[switch] server is already loading %r — waiting for it…" % voice_id)
+        ok, why, health = _verify_voice(server_url, voice_id, v_timeout, log=say)
+        if ok:
+            say("[switch] done (waited for in-flight load): %r in %.2fs" % (voice_id, time.time() - t_all))
+        else:
+            say("[switch] FAILED waiting for in-flight load: %s" % why)
         return ok
-    url = "%s/voice?id=%s" % (server_url, urllib.parse.quote(voice_id))
-    for attempt in range(1, 4):
-        try:
-            req = urllib.request.Request(url, method="POST", data=b"")
-            with urllib.request.urlopen(req, timeout=180) as r:
-                resp = json.loads(r.read().decode("utf-8", "replace"))
+
+    t0 = time.time()
+    info, waited = _wait_ready(server_url, switch_ready_wait(), log=say)
+    say("[switch] stage=ready wait=%.2fs ready=%s" % (waited, bool(info and info.get("ready"))))
+    if not (info and info.get("ready")):
+        say("[switch] FAILED stage=not-ready: server %s is not ready (%s)" %
+            (server_url, "no /health" if info is None else "ready=false"))
+        return False
+    if info.get("voice") == voice_id and not info.get("switching"):
+        say("[switch] server already on %r fast (%.2fs)" % (voice_id, time.time() - t_all))
+        return True
+
+    # 2) cloud: sync files first (bounded)
+    if server_url.startswith(CLOUD_URL):
+        t0 = time.time()
+        say("[switch] stage=cloud-sync voice=%s" % voice_id)
+        ok, why = _cloud_sync_voice(voice_id, account, log=say)
+        say("[switch] stage=cloud-sync %.2fs ok=%s %s" % (time.time() - t0, ok, "" if ok else why))
+        if not ok:
+            say("[switch] FAILED stage=cloud-sync: %s" % why)
+            return False
+
+    # 3) POST /voice (bounded, retry once on timeout/connection error)
+    attempts = 1 + switch_retries()
+    why_final = ""
+    for attempt in range(1, attempts + 1):
+        t0 = time.time()
+        ok, status, detail = _post_voice_once(server_url, voice_id, timeout)
+        dt = time.time() - t0
+        if ok:
+            sw = detail.get("switch_sec") if isinstance(detail, dict) else None
+            say("[switch] stage=post attempt=%d/%d %.2fs ok voice=%s switch_sec=%s" %
+                (attempt, attempts, dt, voice_id, sw))
             break
-        except Exception as e:  # noqa: BLE001
-            body = ""
-            try:
-                body = e.read().decode("utf-8", "replace")  # type: ignore[attr-defined]
-            except Exception:
-                pass
-            if attempt == 3:
-                say("Сервер не переключил голос: %s %s" % (e, body[:200]))
-                return False
-            time.sleep(2)
-    info = ping(server_url)
-    ok = bool(info and info.get("voice") == voice_id)
-    say("Активный голос на сервере: %s" % (info.get("voice") if info else "?"))
-    return ok
+        why_final = "status=%s %s" % (status, detail)
+        say("[switch] stage=post attempt=%d/%d %.2fs FAILED %s" % (attempt, attempts, dt, why_final))
+        # 4xx (unknown voice / bad request / disabled multi-voice): do not retry
+        if isinstance(status, int) and 400 <= status < 500:
+            say("[switch] FAILED stage=post: %s (not retryable)" % why_final)
+            return False
+        if attempt < attempts:
+            pause = 0.5
+            say("[switch] retrying POST /voice in %.1fs…" % pause)
+            time.sleep(pause)
+    else:
+        say("[switch] FAILED stage=post: %s after %d attempt(s)" % (why_final, attempts))
+        return False
+
+    # 4) verify through /health (polls while the queue drains).  The verify
+    #    window is bounded by RVC_SWITCH_VERIFY_TIMEOUT (default 15 s) and never
+    #    longer than the switch timeout.
+    ok, why, health = _verify_voice(server_url, voice_id,
+                                    min(v_timeout, max(1.0, timeout)), log=say)
+    total = time.time() - t_all
+    if ok:
+        say("[switch] OK voice=%s total=%.2fs (health: switching=%s)" %
+            (voice_id, total, bool(health and health.get("switching"))))
+        return True
+    say("[switch] FAILED stage=verify after %.2fs: %s" % (total, why))
+    return False
 
 
 # --------------------------------------------------------------------------- #

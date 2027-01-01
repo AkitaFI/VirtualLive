@@ -86,6 +86,12 @@ WATCHDOG_FAIL_THRESHOLD = int(os.environ.get("RVC_WATCHDOG_FAILS", "3"))
 CLOUD_MAX_ROUNDS = int(os.environ.get("RVC_CLOUD_MAX_ROUNDS", "4"))
 CLIENT_MAX_RESTARTS = int(os.environ.get("RVC_CLIENT_MAX_RESTARTS", "8"))
 MIN_CLIENT_UPTIME = float(os.environ.get("RVC_CLIENT_MIN_UPTIME", "20"))
+# While a voice is (re)loading, the server reports switching=true in /health.
+# Even if a probe times out (ORT session init briefly holds the GIL on
+# DirectML, measured <=2.2 s), the watchdog must not treat it as a dead T4.
+SWITCH_GRACE = float(os.environ.get("RVC_SWITCH_GRACE", "10"))
+# Background sweep for stray client processes: bounded wait at Stop/Start.
+SWEEP_TIMEOUT = 4.0
 
 DEFAULT_MIC = device_util.default_mic_spec()
 DEFAULT_OUT = device_util.default_out_spec()
@@ -151,6 +157,27 @@ class VoiceTab(ctk.CTkFrame):
         self.voices: list[dict] = []
         self.active_voice = ""
         self.switching_voice = False
+        # Voice-switch coalescing: the latest voice the user picked.  A switch
+        # in progress never drops a newer selection: the worker loops until the
+        # server serves the latest wanted voice.
+        self._wanted_voice = ""
+        self._switch_lock = threading.Lock()
+        self._switch_cancel = False
+        # Live /config pushes are coalesced on a small background thread so a
+        # slider drag / health ping never blocks the Tk main loop.
+        self._cfg_lock = threading.Lock()
+        self._cfg_event = threading.Event()
+        self._cfg_pending: dict | None = None
+        self._cfg_thread: threading.Thread | None = None
+        self._last_cfg_applied = None
+        # Run generation: stop()+start() invalidates the previous _run loop so
+        # two runners can never fight over the client/state.
+        self._run_gen = 0
+        # Async stray-client sweep (never blocks Stop on the UI thread).
+        self._sweep_thread: threading.Thread | None = None
+        self._sweep_done = threading.Event()
+        self._sweep_done.set()
+        self._last_switching = False
         self._failover_pending = False
         self._preferred_account = 0
         self.active_url = ""
@@ -358,6 +385,7 @@ class VoiceTab(ctk.CTkFrame):
         self.vol_lbl.configure(text="%d%%" % round(float(self.vol_slider.get()) * 100))
 
     def _read_ui_settings(self) -> dict:
+        """Read all editable controls.  Tk vars are only valid on the UI thread."""
         s = dict(self.settings)
         s.update({
             "mode": self._mode_key_from_label(self.mode_var.get()),
@@ -375,6 +403,49 @@ class VoiceTab(ctk.CTkFrame):
             "voice": getattr(self, "active_voice", "") or s.get("voice", ""),
         })
         return user_settings.normalize(s)
+
+    def _ui_effective(self, s: dict) -> dict:
+        """Settings with empty mic/out resolved to effective devices.
+
+        The UI may legitimately show an empty mic/out (OS default).  Rewriting
+        it into ``_job`` with the *effective* device lets the live-settings
+        change detection compare like with like (otherwise every slider tick
+        looked like a device change and restarted the client, and the control
+        file got stale values).
+        """
+        out = dict(s)
+        if not (out.get("mic") or "").strip():
+            out["mic"] = (self._job.get("mic") if self._job else "") or device_util.default_mic_spec()
+        if not (out.get("out") or "").strip():
+            out["out"] = (self._job.get("out") if self._job else "") or device_util.default_out_spec()
+        return out
+
+    def _sync_job_from_settings(self, s: dict) -> None:
+        """Keep the runner's ``_job`` in sync with live edits.
+
+        Called on the UI thread only.  ``_start_client`` builds the client env
+        and pushes the control file from ``_job``: without this sync a device
+        change (which restarts the client) re-applied the values captured at
+        Start, silently reverting mic_gain/nr/buffer/out_gain/monitor changes.
+        """
+        if not self._job:
+            return
+        eff = self._ui_effective(s)
+        self._job.update({
+            "monitor": bool(s["monitor"]),
+            "sens": s["sensitivity"],
+            "vol": "%d%%" % round(s["out_gain"] * 100),
+            "out_gain": s["out_gain"],
+            "mic_gain": s["mic_gain"],
+            "mic": eff["mic"],
+            "out": eff["out"],
+            "buf": "%.2f" % s["buffer"],
+            "pitch": s["pitch"],
+            "index_rate": s["index_rate"],
+            "protect": s["protect"],
+            "nr": s["nr"],
+            "voice": getattr(self, "active_voice", "") or self._job.get("voice", ""),
+        })
 
     def _schedule_save(self):
         if self._save_timer is not None:
@@ -474,28 +545,36 @@ class VoiceTab(ctk.CTkFrame):
         """Save + push settings to the running server (POST /config) and the
         running client (control file).  Changes that the client only reads
         at startup (microphone / output device / monitor / sensitivity) restart
-        the client so every editable control takes effect immediately."""
+        the client so every editable control takes effect immediately.
+
+        Runs on the Tk main thread: it reads Tk vars once, updates ``_job`` so
+        a pending client restart keeps the new values, and hands the network
+        work (/config push) to a coalescing background worker so the UI never
+        blocks on a health ping or a slow server.
+        """
         self._schedule_save()
         s = self._read_ui_settings()
         self.settings = s
         self._push_client_control(s)
         self._apply_server_config(s)
         if self.running and self._job:
-            # device / monitor / sensitivity changes need a new client process
+            # Compare against the effective job values BEFORE syncing _job so a
+            # change in mic/out/monitor/sensitivity is actually detected.
+            eff = self._ui_effective(s)
             restart_keys = ("mic", "out", "monitor", "sens")
             changed = False
             for k in restart_keys:
-                cur = {"mic": s["mic"], "out": s["out"], "monitor": bool(s["monitor"]),
+                cur = {"mic": eff["mic"], "out": eff["out"], "monitor": bool(s["monitor"]),
                        "sens": s["sensitivity"]}[k]
                 if self._job.get(k) != cur:
                     changed = True
                     break
+            # keep the runner's job in sync even when only quality/gain changed,
+            # so a later client restart cannot revert the live values
+            self._sync_job_from_settings(s)
             if changed:
-                self._job.update({
-                    "mic": s["mic"], "out": s["out"], "monitor": bool(s["monitor"]),
-                    "sens": s["sensitivity"],
-                })
                 self.restart_client_request.set()
+                self._last_restart_request = time.time()
 
     def _on_mic_or_out_changed(self, _value=None):
         if self._suppress_live:
@@ -532,32 +611,86 @@ class VoiceTab(ctk.CTkFrame):
         else:
             cands += [CLOUD_URL, LOCAL_URL]
         for url in cands:
-            info = _http_json(url + "/health", timeout=2.0)
+            info = _http_json(url + "/health", timeout=1.5)
             if info and info.get("ready"):
                 return url
         return ""
 
     def _apply_server_config(self, s: dict | None = None, force: bool = False):
-        s = s or self._read_ui_settings()
-        url = self._running_server()
-        if not url:
-            return
-        key = (url, round(float(s["pitch"]), 2), round(float(s["index_rate"]), 3),
-               round(float(s["protect"]), 3))
-        if not force and key == getattr(self, "_last_cfg_applied", None):
+        """Push pitch/index_rate/protect to the running server.
+
+        UI thread: never performs blocking HTTP.  It records the wanted config
+        and wakes a single background worker which coalesces rapid changes
+        (slider drags) and only pushes the latest values.  The worker is started
+        lazily; ``_run`` may pass ``force=True`` and still gets an async push
+        (the server starts with the boot values in /health anyway).
+        """
+        s = s or self.settings
+        if not isinstance(s, dict):
             return
         try:
-            body = json.dumps({"pitch": s["pitch"], "index_rate": s["index_rate"],
-                               "protect": s["protect"]}).encode("utf-8")
-            req = urllib.request.Request(url + "/config", data=body, method="POST",
-                                         headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=6) as r:
-                r.read()
-            self._last_cfg_applied = key
-            self.say("[settings] применено на сервере %s: pitch=%+.0f index=%.2f protect=%.2f"
-                     % (url, s["pitch"], s["index_rate"], s["protect"]))
-        except Exception as e:  # noqa: BLE001
-            self.say("[settings] сервер не принял настройки: %r" % (e,))
+            key = (round(float(s["pitch"]), 2), round(float(s["index_rate"]), 3),
+                   round(float(s["protect"]), 3))
+        except Exception:  # noqa: BLE001
+            return
+        if not force and key == getattr(self, "_last_cfg_applied", None):
+            return
+        with self._cfg_lock:
+            self._cfg_pending = {"pitch": key[0], "index_rate": key[1], "protect": key[2],
+                                 "force": bool(force)}
+        self._cfg_event.set()
+        self._ensure_cfg_worker()
+
+    def _ensure_cfg_worker(self):
+        th = getattr(self, "_cfg_thread", None)
+        if th is not None and th.is_alive():
+            return
+        th = threading.Thread(target=self._config_worker, name="vl-config", daemon=True)
+        self._cfg_thread = th
+        th.start()
+
+    def _config_worker(self):
+        """Coalescing /config pusher (one HTTP POST in flight, latest values win)."""
+        while self.running or self._cfg_event.is_set():
+            self._cfg_event.wait(timeout=1.0)
+            if not self._cfg_event.is_set():
+                if not self.running:
+                    return
+                continue
+            self._cfg_event.clear()
+            with self._cfg_lock:
+                want = self._cfg_pending
+                self._cfg_pending = None
+            if not want or not self.running:
+                if not self.running:
+                    return
+                continue
+            # Only push to a ready server; retry once if the server is switching.
+            for attempt in range(2):
+                url = self._running_server()
+                if not url:
+                    break
+                key = (url, want["pitch"], want["index_rate"], want["protect"])
+                if not want.get("force") and key == getattr(self, "_last_cfg_applied", None):
+                    break
+                try:
+                    body = json.dumps({"pitch": want["pitch"], "index_rate": want["index_rate"],
+                                       "protect": want["protect"]}).encode("utf-8")
+                    req = urllib.request.Request(url + "/config", data=body, method="POST",
+                                                 headers={"Content-Type": "application/json",
+                                                          "Connection": "close"})
+                    with urllib.request.urlopen(req, timeout=6) as r:
+                        r.read()
+                    self._last_cfg_applied = key
+                    self.say_tr("[settings] применено на сервере %s: pitch=%+.0f index=%.2f protect=%.2f",
+                                url, want["pitch"], want["index_rate"], want["protect"])
+                    break
+                except Exception as e:  # noqa: BLE001
+                    if attempt == 0 and ("timed out" in str(e).lower() or "timeout" in str(e).lower()):
+                        time.sleep(0.3)
+                        continue
+                    self.say_tr("[settings] сервер не принял настройки: %r", e)
+                    break
 
     # ---------- log / UI queue ----------
     # Worker threads never touch Tk directly: they put messages on this queue,
@@ -731,42 +864,94 @@ class VoiceTab(ctk.CTkFrame):
         if i < 0 or i >= len(ids):
             return
         vid = ids[i]
-        if vid == self.active_voice:
+        if vid == self.active_voice and not self.switching_voice:
             return
         self.active_voice = vid
+        # remember the latest selection; a switch already in progress will pick
+        # it up (coalesce) instead of silently dropping it.
+        self._wanted_voice = vid
         if self._job:
             self._job["voice"] = vid  # used by bring-up/failover from now on
         self._update_voice_info()
         self.say_tr("[voices] выбран голос: %s", vid)
+        with self._switch_lock:
+            if self.switching_voice:
+                self.say_tr("[voices] переключение уже идёт — новую цель %s применю после текущей", vid)
+                return
+            self.switching_voice = True
+        self._switch_cancel = False
         threading.Thread(target=self._switch_voice_worker, args=(vid,), daemon=True).start()
 
-    def _switch_voice_worker(self, vid: str):
-        if self.switching_voice:
-            return
-        self.switching_voice = True
+    def _switch_voice_worker(self, first_vid: str):
+        """Switch the server to the latest wanted voice, coalescing selections.
+
+        * ``self._wanted_voice`` holds the newest user selection.  If the user
+          picks another voice while a POST /voice is in flight, this loop runs
+          again for the latest target — never silently dropped.
+        * Every failure path clears the status/logs a clear reason and restarts
+          the status line (the UI never stays stuck on "Переключаю голос…").
+        * Stage timings are logged by ``tm.sync_and_switch_voice``.
+        """
+        target = first_vid
         try:
-            url = self._running_server()
-            if not url:
-                self.say_tr("[voices] сервер не запущен — голос «%s» станет активным при следующем запуске.", vid)
-                self._status("Голос выбран: %s" % vid, "Voice selected: %s" % vid)
-                return
-            self._status("Переключаю голос…", "Switching voice…", "run")
-            acc = self.active_account or self._read_active_account()
-            ok = tm.sync_and_switch_voice(vid, url, acc, log=lambda m: self.say("[voices] " + i18n.external(m)))
-            if ok:
-                self.say_tr("[voices] сервер переключён на «%s»", vid)
-                self._status("Голос: %s" % vid, "Voice: %s" % vid)
-                self._last_cfg_applied = None
-                self.q.put(("voice_switched", vid))
-            else:
-                self.say_tr("[voices] не удалось переключить голос на сервере")
-                self._status("Не удалось переключить голос", "Could not switch the voice", "warn")
+            while target:
+                t0 = time.time()
+                url = self._running_server()
+                if not url:
+                    self.say_tr("[voices] сервер не запущен — голос «%s» станет активным при следующем запуске.", target)
+                    self._status("Голос выбран: %s" % target, "Voice selected: %s" % target)
+                    return
+                self._status("Переключаю голос…", "Switching voice…", "run")
+                acc = self.active_account or self._read_active_account()
+                ok = tm.sync_and_switch_voice(
+                    target, url, acc,
+                    log=lambda m: self.say("[voices] " + i18n.external(m)))
+                if ok:
+                    self.say_tr("[voices] сервер переключён на «%s» (%.1f с)", target, time.time() - t0)
+                    # Do not overwrite the status if a newer selection is pending
+                    with self._switch_lock:
+                        pending = self._wanted_voice
+                    if pending and pending != target and self.running:
+                        self.say_tr("[voices] применяю последний выбор: %s", pending)
+                        target = pending
+                        continue
+                    self._status("Голос: %s" % target, "Voice: %s" % target)
+                    self._last_cfg_applied = None
+                    self.q.put(("voice_switched", target))
+                    return
+                # failed: if the user picked another voice meanwhile, try that
+                # latest selection instead of dropping it; otherwise report.
+                with self._switch_lock:
+                    pending = self._wanted_voice
+                if pending and pending != target and self.running:
+                    self.say_tr("[voices] переключение на «%s» не удалось — пробую последний выбор «%s»", target, pending)
+                    target = pending
+                    continue
+                cur = self._server_voice() or "?"
+                self.say_tr("[voices] не удалось переключить голос на «%s» — сервер остался на «%s»", target, cur)
+                self._status("Не удалось переключить голос (сервер: %s)" % cur,
+                             "Could not switch the voice (server: %s)" % cur, "warn")
                 self.q.put(("voice_refresh", None))
+                return
         except Exception as e:  # noqa: BLE001
             self.say_tr("[voices] ошибка переключения: %r", e)
+            self._status("Ошибка переключения голоса", "Voice switch error", "warn")
             self.q.put(("voice_refresh", None))
         finally:
-            self.switching_voice = False
+            respawn = ""
+            with self._switch_lock:
+                self.switching_voice = False
+                pending = self._wanted_voice
+                if pending and pending != target and self.running:
+                    self.switching_voice = True
+                    respawn = pending
+            # A selection that arrived just before we cleared the flag: run it.
+            if respawn:
+                try:
+                    threading.Thread(target=self._switch_voice_worker, args=(respawn,),
+                                     daemon=True).start()
+                except Exception:  # noqa: BLE001
+                    self.switching_voice = False
 
     def open_add_voice(self):
         try:
@@ -852,6 +1037,7 @@ class VoiceTab(ctk.CTkFrame):
         if self.running:
             return
         self.running = True
+        self._run_gen += 1
         self.shutdown_request.clear()
         self.failover_request.clear()
         self.restart_client_request.clear()
@@ -861,6 +1047,8 @@ class VoiceTab(ctk.CTkFrame):
         self._cloud_rounds = 0
         self._cloud_attempts = 0
         self._last_health_ok = time.time()
+        self._last_switching = False
+        self._wanted_voice = getattr(self, "active_voice", "") or ""
         # read Tk variables on the UI thread; worker threads must not touch Tk
         self.settings = user_settings.save(self._read_ui_settings())
         s = self.settings
@@ -900,30 +1088,42 @@ class VoiceTab(ctk.CTkFrame):
                 self.say(f"{tag} {line}")
 
     def _ensure_server_voice(self, url: str, voice_id: str, on_cloud: bool):
-        """After bring-up: make sure the server serves voice_id (sync + POST /voice)."""
+        """After bring-up: make sure the server serves voice_id (sync + POST /voice).
+
+        Uses the same bounded helper as the live switch and logs stage timings.
+        """
+        t0 = time.time()
         try:
             info = _http_json(url + "/health", timeout=4)
             cur = (info or {}).get("voice") or ""
-            if cur == voice_id:
+            if cur == voice_id and not (info or {}).get("switching"):
                 self.say_tr("[voices] сервер уже на голосе: %s", voice_id)
                 return
             self.say_tr("[voices] переключаю сервер с «%s» на «%s»…", cur or "?", voice_id)
             acc = self.active_account or self._read_active_account()
             if tm.sync_and_switch_voice(voice_id, url, acc, log=lambda m: self.say("[voices] " + i18n.external(m))):
                 self._status("Голос: %s" % voice_id, "Voice: %s" % voice_id)
+                self.say_tr("[voices] сервер на голосе %s (%.1f с)", voice_id, time.time() - t0)
             else:
                 self.say_tr("[voices] не удалось переключить на «%s» — сервер остаётся на «%s»", voice_id, cur or "?")
+                self._status("Не удалось переключить голос", "Could not switch the voice", "warn")
         except Exception as e:  # noqa: BLE001
             self.say_tr("[voices] ошибка проверки голоса: %r", e)
 
-    def _cloud_up(self) -> bool:
+    def _cloud_up(self, my_gen: int | None = None) -> bool:
         """Colab bring-up: T4 -> tunnel -> bootstrap (scripts, models, voice) -> server."""
         self.say_tr("=== 1/3  Поднимаю Colab T4 (перебор аккаунтов) и туннель (1–3 мин) ===")
         voice = self._job.get("voice") or ""
         exclude = self.active_account if self._failover_pending else 0
         hint = self._preferred_account or (0 if exclude else (self.active_account or self._read_active_account()))
+
+        def _stopped() -> bool:
+            if self.shutdown_request.is_set() or not self.running:
+                return True
+            return my_gen is not None and my_gen != self._run_gen
+
         res = wc.bringup(hint, voice, log=self.say, exclude=exclude, parallel=True,
-                         should_stop=lambda: self.shutdown_request.is_set() or not self.running)
+                         should_stop=_stopped)
         if res.get("ok"):
             self.active_account = int(res.get("account") or 0)
             self._failover_pending = False
@@ -990,6 +1190,25 @@ class VoiceTab(ctk.CTkFrame):
         except Exception:  # noqa: BLE001
             return False
 
+    def _watchdog_health(self, url: str, client_alive: bool) -> dict | None:
+        """Health payload for the watchdog (overridable in unit tests).
+
+        ``_health_ok`` is retained as the single "is /health ready?" probe used
+        elsewhere (e.g. client-only restart); the watchdog needs the JSON body
+        too, so tests may patch either ``_health_ok`` (boolean) or
+        ``_watchdog_health`` (dict).  When a test replaces only ``_health_ok``
+        with a lambda returning a bool, honour it so old state-machine tests
+        keep working.
+        """
+        fn = getattr(self, "_health_ok", None)
+        if fn is not None and getattr(fn, "__func__", None) is not type(self)._health_ok:
+            try:
+                ok = bool(fn(url))
+                return {"ready": True} if ok else None
+            except Exception:  # noqa: BLE001
+                return None
+        return _http_json(url + "/health", timeout=HEALTH_TIMEOUT)
+
     # ---------- watchdog ----------
     def _watchdog_tick(self, url: str, client_alive: bool, fails: int,
                        stopped: bool) -> tuple[str, int]:
@@ -997,17 +1216,44 @@ class VoiceTab(ctk.CTkFrame):
 
         Pure wrapper around ``watchdog.watchdog_decide``; separated from the
         thread loop so the state transitions can be unit-tested without a
-        network (see voice/tools/smoke_watchdog.py).  For cloud/auto URLs a
+        network (see voice/tools/smoke_voice_switch.py).  For cloud/auto URLs a
         dead server OR a dead tunnel counts as failure: the T4 may have been
         stopped by Colab for inactivity, or the SSH tunnel may have dropped.
+
+        Voice-switch grace: while the server reports ``switching`` in /health
+        (or a switch was seen recently), a probe timeout is expected (ORT
+        DirectML session init briefly holds the GIL) and must not count toward
+        failover.  The switch itself is bounded (RVC_SWITCH_TIMEOUT, 45 s).
         """
-        health_ok = self._health_ok(url)
+        t0 = time.time()
+        # Probe through an overridable helper: tests patch ``_health_json`` (or
+        # ``_health_ok``); production uses the real /health endpoint.
+        info = self._watchdog_health(url, client_alive)
+        health_ok = bool(info and info.get("ready"))
+        switching = bool(info and info.get("switching"))
+        if not health_ok and not switching:
+            # a probe that timed out while a switch started moments ago
+            try:
+                if self._last_switching and (time.time() - getattr(self, "_last_switching_ts", 0.0)) < SWITCH_GRACE:
+                    switching = True
+            except Exception:  # noqa: BLE001
+                pass
+        if switching:
+            self._last_switching = True
+            self._last_switching_ts = time.time()
+            # /health answered during a load: the server is alive by definition
+            self._last_health_ok = time.time()
+        else:
+            self._last_switching = False
         tunnel_ok = True
         if url == CLOUD_URL:
             try:
                 tunnel_ok = wc.tunnel_listening(CLOUD_PORT)
             except Exception:  # noqa: BLE001
                 tunnel_ok = False
+        if switching and (health_ok or tunnel_ok):
+            # Alive and loading (or just started loading): treat as OK, reset fails
+            return watchdog.DEC_OK, 0
         decision = watchdog.watchdog_decide(health_ok, tunnel_ok, client_alive,
                                             fails, stopped,
                                             fail_threshold=WATCHDOG_FAIL_THRESHOLD)
@@ -1177,6 +1423,7 @@ class VoiceTab(ctk.CTkFrame):
             env["RVC_VOICE"] = voice
             env["RVC_BOOT_VOICE"] = voice
             self.say_tr("[local] голос: %s", voice)
+        env.setdefault("RVC_THREADS", str(min(os.cpu_count() or 4, 8)))
         up = subprocess.Popen(
             [sys.executable, "-u", LOCAL_UP],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, env=env,
@@ -1260,7 +1507,16 @@ class VoiceTab(ctk.CTkFrame):
         self.client_proc = proc
         return proc
 
-    def _kill_client(self):
+    def _kill_client(self, async_sweep: bool = True):
+        """Stop the current client and sweep stray clients of THIS app.
+
+        The explicit child is killed immediately.  Sweeping other stray client
+        processes uses PowerShell on Windows (~0.5-1 s) and pkill on POSIX;
+        that must not run on the Tk thread, so it is dispatched to a background
+        thread (``_sweep_thread``) and bounded by ``SWEEP_TIMEOUT``.  The sweep
+        must never kill the client we just started: pass ``kill_pid`` / use the
+        current ``client_proc`` check under a lock.
+        """
         proc = self.client_proc
         self.client_proc = None
         if proc is not None:
@@ -1268,31 +1524,74 @@ class VoiceTab(ctk.CTkFrame):
                 proc.kill()
             except Exception:  # noqa: BLE001
                 pass
-        # Kill stray client processes of THIS app only (a previous client that
-        # survived a crash).  Never touch another app's client (e.g. the legacy
-        # rvc-cloud install or a second VirtualLive copy): the command line
-        # must reference our voice/ dir or our runtime/bin/rvc-client.
+        self._start_sweep()
+
+    def _start_sweep(self):
+        """Kick off the stray-client sweep in the background (idempotent)."""
+        if os.environ.get("VL_NO_CLIENT_SWEEP") == "1":
+            return
+        th = getattr(self, "_sweep_thread", None)
+        if th is not None and th.is_alive():
+            return
+        self._sweep_done.clear()
+
+        def work():
+            try:
+                self._sweep_stray_clients()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._sweep_done.set()
+
+        th = threading.Thread(target=work, name="vl-sweep", daemon=True)
+        self._sweep_thread = th
+        th.start()
+
+    def _sweep_stray_clients(self):
+        """Kill stray client processes of THIS app only (never another install).
+
+        Called in the background by ``_start_sweep``.  Excludes the client PID
+        we currently own so a Stop->Start race cannot kill the fresh client.
+        """
+        keep = set()
+        for p in (getattr(self, "client_proc", None),):
+            try:
+                if p is not None and getattr(p, "pid", None):
+                    keep.add(int(p.pid))
+            except Exception:  # noqa: BLE001
+                pass
+        # Also exclude the launcher's own PID (never matched anyway).
         try:
             if os.name == "nt":
                 here = os.path.abspath(HERE)
                 run_bin = os.path.join(os.path.abspath(WS), "runtime", "bin", "rvc-client")
+                keep_ps = ",".join(str(x) for x in sorted(keep)) or "0"
                 ps = (
-                    "$h = %s; $r = %s; "
+                    "$h = %s; $r = %s; $keep = @(%s); "
                     "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and "
                     "($_.CommandLine -like ('*' + $h + '*') -or $_.CommandLine -like ('*' + $r + '*')) -and "
-                    "$_.CommandLine -match 'client_rvc|rvc-client' } | "
+                    "$_.CommandLine -match 'client_rvc|rvc-client' -and ($keep -notcontains [int]$_.ProcessId) } | "
                     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-                ) % ("'" + here.replace("'", "''") + "'", "'" + run_bin.replace("'", "''") + "'")
+                ) % ("'" + here.replace("'", "''") + "'", "'" + run_bin.replace("'", "''") + "'", keep_ps)
                 subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                               capture_output=True, **(_hidden_kwargs()))
+                               capture_output=True, timeout=SWEEP_TIMEOUT, **(_hidden_kwargs()))
             else:
                 import re as _re
                 here = os.path.abspath(HERE)
                 run_bin = os.path.join(os.path.abspath(WS), "runtime", "bin", "rvc-client")
                 pat = "%s.*(client_rvc|rvc-client)|%s" % (_re.escape(here), _re.escape(run_bin))
-                subprocess.run(["pkill", "-f", pat], capture_output=True, timeout=10)
+                subprocess.run(["pkill", "-f", pat], capture_output=True, timeout=SWEEP_TIMEOUT)
         except Exception:  # noqa: BLE001
             pass
+
+    def _wait_sweep(self, timeout: float = SWEEP_TIMEOUT) -> None:
+        """Wait (bounded) for a background sweep, e.g. before starting a client."""
+        th = getattr(self, "_sweep_thread", None)
+        if th is not None and th.is_alive():
+            try:
+                th.join(timeout=timeout)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _wait_client(self, client: subprocess.Popen, watch_cloud: bool, gen: int = 0):
         """Pump client output while watching the server; recover automatically.
@@ -1312,7 +1611,7 @@ class VoiceTab(ctk.CTkFrame):
 
         pump_thread = _th.Thread(target=pump, daemon=True)
         pump_thread.start()
-        while self.running and not self.shutdown_request.is_set():
+        while self.running and not self.shutdown_request.is_set() and gen == self._watch_gen:
             if client.poll() is not None:
                 break
             if self.restart_client_request.is_set():
@@ -1327,7 +1626,7 @@ class VoiceTab(ctk.CTkFrame):
                 self.say_tr("[watch] перезапускаю клиент на другом сервере…")
                 self._kill_client()
                 break
-            time.sleep(0.2)
+            time.sleep(0.15)
         try:
             client.wait(timeout=5)
         except Exception:  # noqa: BLE001
@@ -1335,6 +1634,10 @@ class VoiceTab(ctk.CTkFrame):
         pump_thread.join(timeout=2)
 
     def _run(self):
+        # snapshot the generation: stop()+start() bumps _run_gen so an old runner
+        # that is still waking up from bringup/_wait_client exits immediately and
+        # can never fight the new one over the client or the status.
+        my_gen = self._run_gen
         try:
             mode = self._job.get("mode") or ("local" if self._job.get("prefer_local") else "auto")
             cloud_only = bool(self._job.get("cloud_only")) or mode == "cloud"
@@ -1343,7 +1646,7 @@ class VoiceTab(ctk.CTkFrame):
             last_failover_ts = 0.0
             client_restarts = 0
             reuse_server = False
-            while self.running and not self.shutdown_request.is_set():
+            while self.running and not self.shutdown_request.is_set() and my_gen == self._run_gen:
                 self._watch_gen += 1
                 self.failover_request.clear()
                 restart_all = self.restart_all_request.is_set()
@@ -1388,7 +1691,7 @@ class VoiceTab(ctk.CTkFrame):
                         self.active_account = self._read_active_account()
                     self._last_cloud_error = ""
                     self._last_cloud_stage = ""
-                    if self._cloud_up():
+                    if self._cloud_up(my_gen=my_gen):
                         url = self.active_url or CLOUD_URL
                         on_cloud = True
                         self._cloud_rounds = 0
@@ -1423,15 +1726,21 @@ class VoiceTab(ctk.CTkFrame):
                             url = LOCAL_URL
                             use_local = True
                 if not url:
+                    if my_gen != self._run_gen:
+                        return  # superseded by stop()+start(); never clobber the new run
                     self.say_tr("[!] Не удалось поднять ни Colab, ни локальный сервер.")
                     self._fail(i18n.tr("Сервер не запустился"))
                     return
+                if my_gen != self._run_gen or self.shutdown_request.is_set() or not self.running:
+                    return  # stopped while bring-up was finishing
                 self.say(f"Server: {url}" if i18n.is_en() else f"Сервер: {url}")
                 self._cloud_attempts = 0
                 # Make sure the server serves the voice selected in the UI.
                 want_voice = self._job.get("voice") or ""
                 if want_voice:
                     self._ensure_server_voice(url, want_voice, on_cloud)
+                if my_gen != self._run_gen or self.shutdown_request.is_set() or not self.running:
+                    return
                 # push live quality settings to the server and gain/gate to the client
                 self._last_cfg_applied = None
                 self._apply_server_config(user_settings.normalize(self._job | {"mode": "auto"}), force=True)
@@ -1443,7 +1752,7 @@ class VoiceTab(ctk.CTkFrame):
                 self._watchdog_fails = 0
                 self._wait_client(client, watch_cloud=on_cloud, gen=self._watch_gen)
                 ran = time.time() - client_started
-                if self.shutdown_request.is_set() or not self.running:
+                if self.shutdown_request.is_set() or not self.running or my_gen != self._run_gen:
                     return
                 if self.restart_client_request.is_set():
                     self.restart_client_request.clear()
@@ -1497,7 +1806,7 @@ class VoiceTab(ctk.CTkFrame):
                     self.say_tr("[watch] пауза %.0f с перед новым подъёмом T4…", delay)
                     t0 = time.time()
                     while time.time() - t0 < delay:
-                        if self.shutdown_request.is_set() or not self.running:
+                        if self.shutdown_request.is_set() or not self.running or my_gen != self._run_gen:
                             return
                         time.sleep(0.25)
                     continue
@@ -1520,21 +1829,36 @@ class VoiceTab(ctk.CTkFrame):
                         reuse_server = True
                         time.sleep(1.0)
                         continue
+                    if my_gen != self._run_gen:
+                        return
                     self.say_tr("[!] Клиент завершился.")
                     self._fail(i18n.tr("Клиент остановился"))
                 return
         except Exception as e:  # noqa: BLE001
+            if my_gen != self._run_gen:
+                return  # a stale runner must not fail the new run
             self.say_tr("[!] Ошибка: %r", e)
             self._fail(str(e))
 
     def _fail(self, msg: str):
+        """Mark the run failed (only the current run generation may do this)."""
         self.running = False
         self.q.put(("fail", msg))
 
     def stop(self):
+        """Stop the voice promptly.
+
+        * bumps the run generation so an old ``_run`` still in bringup or
+          ``_wait_client`` exits at its next check instead of adopting the next
+          Start and clobbering its state;
+        * kills the client/up/login children immediately;
+        * the stray-client sweep runs in the background (never blocks Tk).
+        """
         self.running = False
+        self._run_gen += 1
         self.shutdown_request.set()
         self.failover_request.set()
+        self.restart_client_request.set()   # wakes _wait_client immediately
         ui_modern.set_status_pair(self, "Останавливаю…", "Stopping…", "warn")
         for p in (self.client_proc, self.up_proc, self.login_proc):
             if p is not None:
@@ -1546,10 +1870,15 @@ class VoiceTab(ctk.CTkFrame):
         self.up_proc = None
         self.login_proc = None
         self._kill_client()
-        self.btn_start.configure(state="normal")
-        self.btn_stop.configure(state="disabled")
-        self.btn_add_acc.configure(state="normal")
+        try:
+            self.btn_start.configure(state="normal")
+            self.btn_stop.configure(state="disabled")
+            self.btn_add_acc.configure(state="normal")
+        except Exception:  # noqa: BLE001
+            pass
         self.account_adding = False
+        self.switching_voice = False
+        self._wanted_voice = ""
         ui_modern.set_status_pair(self, "Остановлено", "Stopped", "info")
 
     def shutdown(self):
@@ -1557,6 +1886,8 @@ class VoiceTab(ctk.CTkFrame):
         if self._shutdown_done:
             return
         self._shutdown_done = True
+        self.running = False
+        self._run_gen += 1
         self.shutdown_request.set()
         try:
             if self._save_timer is not None:
@@ -1570,6 +1901,10 @@ class VoiceTab(ctk.CTkFrame):
             pass
         try:
             self.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._wait_sweep(timeout=2.0)
         except Exception:  # noqa: BLE001
             pass
         # The tunnel is local transport: close it when this tab shuts down.

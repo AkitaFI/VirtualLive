@@ -233,6 +233,7 @@ you reuse the runtime for another project, review FFmpeg's terms yourself.
 |---|---|---|
 | **Google Colab / Google OAuth** | Free T4 GPU runtime; OAuth sign-in for the user's own Google account | Google Terms of Service, Google APIs Terms, Colab usage limits. VirtualLive is not affiliated with Google; it uses the public `colab-cli` (<https://github.com/googlecolab/google-colab-cli>) and user's own account. |
 | **GitHub Releases** | Distribution of installers, `vl-base-models.zip`, `voice-demo.zip`, `SHA256SUMS.txt` | GitHub Terms of Service |
+| **GitHub Releases API (`api.github.com`)** | In-app update check (`vl/updater.py`): one GET at most per 24 h when enabled, or on "Check now"; no user data, generic User-Agent (GitHub sees the IP as with any request). The Windows installer is downloaded/verified against `SHA256SUMS.txt` only when the user clicks "Download & install". | GitHub Terms of Service; no telemetry |
 | **HuggingFace (`hacksider/deep-live-cam`)** | Download of `inswapper_128.onnx`, `gfpgan-1024.onnx` at the user's action | HuggingFace Terms; model licenses as in §2.1 |
 | **vb-audio.com / download.vb-audio.com** | Official VB-Cable package | VB-Audio EULA (donationware, no integration without agreement) — see §1.1 |
 | **existential.audio** | Official BlackHole 2ch installer | Existential Audio license / GPL-3.0 for source — see §1.1 |

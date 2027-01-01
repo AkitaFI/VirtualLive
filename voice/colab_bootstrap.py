@@ -375,13 +375,30 @@ def install_deps() -> None:
         log("pip failed for %s: %s" % (pkgs[0], (r.stderr or "")[-300:]))
 
 
+def _threads() -> int:
+    """ONNX Runtime intra-op threads for the Colab T4 (env RVC_THREADS).
+
+    Colab T4 VMs have 2 vCPUs; onnxruntime's default auto thread count is fine
+    but an explicit RVC_THREADS (default 4: the T4 path is GPU-bound, CPU
+    threads only drive RMVPE/ContentVec/IO) avoids oversubscription on small
+    VMs and gives a predictable value in /health and the server log.
+    """
+    try:
+        n = int(os.environ.get("RVC_THREADS", "4") or 4)
+    except ValueError:
+        n = 4
+    return max(1, min(n, 16))
+
+
 def start_server(voice_id: str) -> bool:
     """Start server_streaming.py detached and wait for 'listening on'."""
     if not SERVER_PY.is_file():
         log("server script not found: %s" % SERVER_PY)
         return False
     srv_log = CONTENT / "rvc-server.log"
-    env = dict(os.environ, PYTHONUNBUFFERED="1", OMP_NUM_THREADS="8")
+    threads = _threads()
+    env = dict(os.environ, PYTHONUNBUFFERED="1", OMP_NUM_THREADS=str(max(1, min(threads, 8))),
+               RVC_THREADS=str(threads))
     cmd = [
         sys.executable, "-u", str(SERVER_PY),
         "--host", "127.0.0.1",
@@ -389,15 +406,17 @@ def start_server(voice_id: str) -> bool:
         "--voice", voice_id,
         "--block", "0.5", "--context", "0.32", "--fade", "0.03",
         "--pitch", "12", "--index-rate", "1.0", "--index-device", "auto",
+        "--threads", str(threads),
     ]
     with open(srv_log, "w", encoding="utf-8", errors="replace") as lf:
         srv = subprocess.Popen(cmd, cwd=str(SERVER_PY.parent), stdout=lf, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, env=env, start_new_session=True)
-    log("server pid %s (boot voice=%s), waiting for model load..." % (srv.pid, voice_id))
+    log("server pid %s (boot voice=%s, threads=%s), waiting for model load..." %
+        (srv.pid, voice_id, threads))
     t0 = time.time()
     ready = False
     while time.time() - t0 < 600:
-        time.sleep(3)
+        time.sleep(1.0)
         try:
             txt = srv_log.read_text(encoding="utf-8", errors="replace")
         except Exception:  # noqa: BLE001
@@ -414,7 +433,7 @@ def start_server(voice_id: str) -> bool:
         except Exception:  # noqa: BLE001
             txt = ""
         raise SystemExit("server not ready:\n" + txt[-2500:])
-    log("server ready in %.0fs" % (time.time() - t0))
+    log("server ready in %.0fs (threads=%d)" % (time.time() - t0, threads))
     log("server log tail:\n" + srv_log.read_text(encoding="utf-8", errors="replace")[-900:])
     return True
 

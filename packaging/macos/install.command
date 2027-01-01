@@ -28,9 +28,43 @@ mkdir -p "$DEST_DIR"
 pkill -f "$DEST_APP/Contents/Resources/app/app.py" >/dev/null 2>&1 || true
 pkill -f "VirtualLive.app/Contents/MacOS/VirtualLive" >/dev/null 2>&1 || true
 sleep 1
+# Preserve user data across upgrades/updates: voices, voice registry, accounts,
+# models, settings, cache and logs live inside the app bundle; replacing the
+# bundle wholesale would wipe them.  Keep a copy, replace the bundle, restore.
+DATA_DIR="$DEST_APP/Contents/Resources/app"
+USER_KEEP=""
+if [ -d "$DATA_DIR/voice/voices" ] || [ -d "$DATA_DIR/voice/accounts" ] || \
+   [ -d "$DATA_DIR/faceswap/models" ] || [ -d "$DATA_DIR/cloud-pack" ] || \
+   [ -f "$DATA_DIR/voice/settings.json" ] || [ -d "$DATA_DIR/cache" ]; then
+    USER_KEEP="$(mktemp -d "${TMPDIR:-/tmp}/vl_userdata.XXXXXX")"
+    echo "==> Сохраняю пользовательские данные (голоса, аккаунты, модели)…"
+    mkdir -p "$USER_KEEP/voice" "$USER_KEEP/faceswap" "$USER_KEEP/cloud-pack" "$USER_KEEP/cache" "$USER_KEEP/logs"
+    [ -d "$DATA_DIR/voice/voices" ] && cp -a "$DATA_DIR/voice/voices/." "$USER_KEEP/voice/voices/" 2>/dev/null || true
+    [ -d "$DATA_DIR/voice/accounts" ] && cp -a "$DATA_DIR/voice/accounts/." "$USER_KEEP/voice/accounts/" 2>/dev/null || true
+    [ -d "$DATA_DIR/voice/voices_incoming" ] && cp -a "$DATA_DIR/voice/voices_incoming/." "$USER_KEEP/voice/voices_incoming/" 2>/dev/null || true
+    [ -d "$DATA_DIR/voice/train_jobs" ] && cp -a "$DATA_DIR/voice/train_jobs/." "$USER_KEEP/voice/train_jobs/" 2>/dev/null || true
+    [ -f "$DATA_DIR/voice/settings.json" ] && cp -a "$DATA_DIR/voice/settings.json" "$USER_KEEP/voice/" 2>/dev/null || true
+    [ -d "$DATA_DIR/faceswap/models" ] && cp -a "$DATA_DIR/faceswap/models/." "$USER_KEEP/faceswap/models/" 2>/dev/null || true
+    [ -d "$DATA_DIR/faceswap/samples" ] && cp -a "$DATA_DIR/faceswap/samples/." "$USER_KEEP/faceswap/samples/" 2>/dev/null || true
+    [ -d "$DATA_DIR/cloud-pack" ] && cp -a "$DATA_DIR/cloud-pack/." "$USER_KEEP/cloud-pack/" 2>/dev/null || true
+    [ -d "$DATA_DIR/cache" ] && cp -a "$DATA_DIR/cache/." "$USER_KEEP/cache/" 2>/dev/null || true
+    [ -d "$DATA_DIR/logs" ] && cp -a "$DATA_DIR/logs/." "$USER_KEEP/logs/" 2>/dev/null || true
+fi
 rm -rf "$DEST_APP"
 # ditto preserves permissions, symlinks and resource forks inside the runtime.
 ditto "$APP_SRC" "$DEST_APP"
+if [ -n "$USER_KEEP" ]; then
+    echo "==> Возвращаю пользовательские данные…"
+    mkdir -p "$DEST_APP/Contents/Resources/app/voice" "$DEST_APP/Contents/Resources/app/faceswap" \
+             "$DEST_APP/Contents/Resources/app/cloud-pack" "$DEST_APP/Contents/Resources/app/cache" \
+             "$DEST_APP/Contents/Resources/app/logs"
+    ditto "$USER_KEEP/voice" "$DEST_APP/Contents/Resources/app/voice" 2>/dev/null || true
+    ditto "$USER_KEEP/faceswap" "$DEST_APP/Contents/Resources/app/faceswap" 2>/dev/null || true
+    ditto "$USER_KEEP/cloud-pack" "$DEST_APP/Contents/Resources/app/cloud-pack" 2>/dev/null || true
+    ditto "$USER_KEEP/cache" "$DEST_APP/Contents/Resources/app/cache" 2>/dev/null || true
+    ditto "$USER_KEEP/logs" "$DEST_APP/Contents/Resources/app/logs" 2>/dev/null || true
+    rm -rf "$USER_KEEP"
+fi
 
 # Remove quarantine so Gatekeeper does not block the copied bundle on first run.
 xattr -dr com.apple.quarantine "$DEST_APP" 2>/dev/null || true

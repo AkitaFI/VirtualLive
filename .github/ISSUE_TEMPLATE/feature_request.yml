@@ -1,0 +1,75 @@
+name: "✨ Feature request / Предложение"
+description: "Suggest an improvement or a new feature for VirtualLive. / Предложить улучшение или новую функцию VirtualLive."
+title: "[Feature] "
+labels: ["enhancement"]
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Describe the problem first — then the solution you would like.
+        / Спасибо за идею! Сначала опишите проблему, затем желаемое решение.
+
+        **Bug reports** belong in the bug template; **security vulnerabilities** must go privately
+        to GitHub Security Advisories (see [SECURITY.md](https://github.com/AkitaFI/VirtualLive/blob/main/SECURITY.md)).
+        / **Об ошибках** пишите в шаблон баг-репорта; **об уязвимостях** — приватно в GitHub Security
+        Advisories (см. [SECURITY.md](https://github.com/AkitaFI/VirtualLive/blob/main/SECURITY.md)).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problem / Проблема"
+      description: "What is missing or inconvenient today? / Что сейчас отсутствует или неудобно?"
+      placeholder: "I would like to ... but currently ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: "Proposed solution / Предлагаемое решение"
+      description: "How should it work? / Как это должно работать?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Alternatives considered / Рассмотренные альтернативы"
+      description: "Other ways to solve it, or tools that already do this. / Другие способы решения или инструменты, где это уже есть."
+    validations:
+      required: false
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: "Component / Компонент"
+      options:
+        - "Voice / Голос (RVC)"
+        - "Voice training / Обучение голоса"
+        - "Face swap / Замена лиц"
+        - "Install: models, voices, drivers / Установка: модели, голоса, драйверы"
+        - "Updates / Обновления"
+        - "Colab account / Google-аккаунт"
+        - "MCP / CLI / UI / Docs / Другое"
+      multiple: true
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: "Additional context / Дополнительный контекст"
+      description: "Screenshots, links, examples, how important it is for you. / Скриншоты, ссылки, примеры, насколько это важно."
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Before submitting / Перед отправкой"
+      options:
+        - label: "I checked that this is not already requested (search existing issues). / Я проверил(а), что такого предложения ещё нет (поиск по issue)."
+          required: false
+        - label: "My suggestion does not involve collecting user data or telemetry (VirtualLive collects none). / Предложение не связано со сбором данных пользователей или телеметрией (VirtualLive их не собирает)."
+          required: false

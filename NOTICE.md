@@ -58,6 +58,17 @@ have under GPL-3.0 for older releases.
   the property of their respective owners. VirtualLive is not affiliated with
   or endorsed by Deep-Live-Cam or any other third party.
 
+## No warranty, no data collection, your responsibility
+
+VirtualLive is provided **“as is”, without warranty of any kind** (see
+[`LICENSE`](LICENSE), AGPL-3.0 §15–16). The maintainers do not collect, receive,
+store or transmit user data — there is no telemetry, analytics or crash
+reporting. **You are solely responsible** for how you use the app and for what
+you create or process with it; the maintainers accept no liability for misuse,
+account bans, data loss or third-party claims. See README.md → "License, open
+source, data and responsibility" (RU: README_RU.md → "Лицензия, открытый код,
+данные и ответственность") and [PRIVACY.md](PRIVACY.md).
+
 ## Regulatory / ethical notice (from Deep-Live-Cam)
 
 Deep-Live-Cam's README asks users to use face-swap software responsibly: if

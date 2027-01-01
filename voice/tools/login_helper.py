@@ -351,6 +351,12 @@ def main() -> int:
                     help="with --revoke-old: revoke even when the stored token already "
                          "has only the reduced Colab scopes")
     args = ap.parse_args()
+    # Account profiles are 1..9999 (account0/negative would create bogus
+    # directories and could escape the intended naming scheme).
+    if args.account < 1 or args.account > 9999:
+        print("LOGIN_ERROR: invalid account number %r (must be 1..9999)" % (args.account,),
+              flush=True)
+        return 7
 
     voice_dir = _root()
     if voice_dir not in sys.path:

@@ -266,6 +266,7 @@ class InstallTab(ctk.CTkFrame):
         self._mdl_card = self._make_card(scroll, 4, "install.step3", "install.step3.sub")
         self._voice_card = self._make_card(scroll, 5, "install.step4", "install.step4.sub")
         self._acc_card = self._make_card(scroll, 6, "install.step5", "install.step5.sub")
+        self._upd_card = self._make_card(scroll, 7, "install.step.updates", "install.step.updates.sub")
         self._about_card = self._make_card(scroll, 8, "install.about", "")
 
         # env card: rows are rebuilt on refresh
@@ -433,6 +434,109 @@ class InstallTab(ctk.CTkFrame):
         self._reconnect_thread = None
         self._apply_oauth_ui()
 
+        # --- manage account: revoke Google access / remove account ---------
+        mrow = ctk.CTkFrame(arow, fg_color=theme.CARD_2, corner_radius=16,
+                            border_width=1, border_color=theme.BORDER_SOFT)
+        mrow.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        mrow.grid_columnconfigure(0, weight=1)
+        self.accmgr_head = ctk.CTkLabel(
+            mrow, text=i18n.t("install.accmgr.title"),
+            text_color=theme.DIM, font=_font(11, "bold"), anchor="w", justify="left")
+        self.accmgr_head.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 2))
+        self._reg(lambda: self.accmgr_head.configure(text=i18n.t("install.accmgr.title")))
+        self.accmgr_note = ctk.CTkLabel(
+            mrow, text=i18n.t("install.accmgr.note"), text_color=theme.DIM,
+            font=_font(10), anchor="w", justify="left", wraplength=840)
+        self.accmgr_note.grid(row=1, column=0, sticky="w", padx=16, pady=(0, 8))
+        self._reg(lambda: self.accmgr_note.configure(text=i18n.t("install.accmgr.note")))
+        msel = ctk.CTkFrame(mrow, fg_color="transparent")
+        msel.grid(row=2, column=0, sticky="w", padx=16, pady=(0, 6))
+        self.accmgr_lbl = ctk.CTkLabel(msel, text=i18n.t("install.accmgr.selector"),
+                                       text_color=theme.DIM, font=_font(11))
+        self.accmgr_lbl.pack(side="left", padx=(0, 8))
+        self._reg(lambda: self.accmgr_lbl.configure(text=i18n.t("install.accmgr.selector")))
+        self.accmgr_menu = ctk.CTkOptionMenu(
+            msel, values=["—"], width=330, command=self._on_accmgr_selected,
+            **theme.menu_kwargs(height=32, corner_radius=16, font=_font(11)))
+        self.accmgr_menu.pack(side="left")
+        self.accmgr_menu.set("—")
+        mbtns = ctk.CTkFrame(mrow, fg_color="transparent")
+        mbtns.grid(row=3, column=0, sticky="w", padx=16, pady=(0, 12))
+        self.btn_acc_revoke = widgets.PillButton(
+            mbtns, text=i18n.t("install.accmgr.revoke"), command=self.revoke_selected_account,
+            **theme.pill_kwargs(primary=False, height=36, font=_font(11), width=260, corner_radius=18))
+        self.btn_acc_revoke.pack(side="left")
+        self._reg(lambda: self.btn_acc_revoke.configure(text=i18n.t("install.accmgr.revoke")))
+        self.btn_acc_remove = widgets.PillButton(
+            mbtns, text=i18n.t("install.accmgr.remove"), command=self.remove_selected_account,
+            **theme.pill_kwargs(primary=False, height=36, font=_font(11), width=220, corner_radius=18))
+        self.btn_acc_remove.pack(side="left", padx=(10, 0))
+        self._reg(lambda: self.btn_acc_remove.configure(text=i18n.t("install.accmgr.remove")))
+        self.accmgr_manual_lbl = ctk.CTkLabel(
+            mbtns, text=i18n.t("install.accmgr.manual_revoke"), text_color=theme.DIM_2,
+            font=_font(10))
+        self.accmgr_manual_lbl.pack(side="left", padx=(12, 0))
+        self._reg(lambda: self.accmgr_manual_lbl.configure(
+            text=i18n.t("install.accmgr.manual_revoke")))
+        self._accmgr_n: int = 0
+        self._accmgr_busy: bool = False
+        self._rebuild_accmgr_menu()
+
+        # --- updates card (v1.3.0): auto-check switch, Check now, download+install
+        urow = ctk.CTkFrame(self._upd_card, fg_color="transparent")
+        urow.grid(row=1, column=0, sticky="ew", padx=18, pady=(2, 14))
+        urow.grid_columnconfigure(0, weight=1)
+        self.upd_cur_lbl = ctk.CTkLabel(
+            urow, text=i18n.t("install.update.current", version=paths.APP_VERSION),
+            text_color=theme.FG, font=_font(12), anchor="w", justify="left")
+        self.upd_cur_lbl.grid(row=0, column=0, sticky="w", pady=(0, 8))
+        self._reg(lambda: self.upd_cur_lbl.configure(
+            text=i18n.t("install.update.current", version=paths.APP_VERSION)))
+        self.upd_auto_var = ctk.BooleanVar(value=True)
+        try:
+            import vl.updater as _upd_mod  # noqa: PLC0415
+            self.upd_auto_var.set(bool(_upd_mod.auto_check_enabled()))
+        except Exception:  # noqa: BLE001
+            pass
+        self.upd_auto_sw = ctk.CTkSwitch(
+            urow, text=i18n.t("install.update.auto"), variable=self.upd_auto_var,
+            command=self._on_upd_auto_toggled, font=_font(11),
+            **theme.switch_kwargs(text_color=theme.DIM))
+        self.upd_auto_sw.grid(row=1, column=0, sticky="w", pady=(0, 8))
+        self._reg(lambda: self.upd_auto_sw.configure(text=i18n.t("install.update.auto")))
+        self.upd_state_lbl = ctk.CTkLabel(
+            urow, text="", text_color=theme.DIM, font=_font(11), anchor="w", justify="left",
+            wraplength=840)
+        self.upd_state_lbl.grid(row=2, column=0, sticky="w", pady=(0, 4))
+        self.upd_notes_lbl = ctk.CTkLabel(
+            urow, text="", text_color=theme.DIM, font=_font(10), anchor="w", justify="left",
+            wraplength=840)
+        self.upd_notes_lbl.grid(row=3, column=0, sticky="w", pady=(0, 6))
+        ubtns = ctk.CTkFrame(urow, fg_color="transparent")
+        ubtns.grid(row=4, column=0, sticky="w")
+        self.btn_upd_check = widgets.PillButton(
+            ubtns, text=i18n.t("install.update.check"), command=self.check_updates_now,
+            **theme.pill_kwargs(primary=False, height=36, font=_font(11), width=210, corner_radius=18))
+        self.btn_upd_check.pack(side="left")
+        self._reg(lambda: self.btn_upd_check.configure(text=i18n.t("install.update.check")))
+        self.btn_upd_install = widgets.PillButton(
+            ubtns, text=i18n.t("install.update.download", version=""), command=self.download_and_install_update,
+            **theme.pill_kwargs(primary=True, height=36, font=_font(11), width=300, corner_radius=18))
+        self.btn_upd_install.pack(side="left", padx=(10, 0))
+        self.btn_upd_release = self._button(
+            ubtns, "install.update.release_page",
+            lambda: plat.open_url(self._upd_release_url()), height=36, width=230, font_size=11)
+        self.btn_upd_release.pack(side="left", padx=(10, 0))
+        self.upd_manual_lbl = ctk.CTkLabel(
+            urow, text=i18n.t("install.update.manual_note"), text_color=theme.DIM_2,
+            font=_font(10), anchor="w", justify="left", wraplength=840)
+        self.upd_manual_lbl.grid(row=5, column=0, sticky="w", pady=(8, 0))
+        self._reg(lambda: self.upd_manual_lbl.configure(text=i18n.t("install.update.manual_note")))
+        self._upd_info: dict = {}
+        self._upd_busy: bool = False
+        self._apply_update_ui()
+        self.after(700, self._maybe_auto_check_updates)
+
         # about card
         self.about_lbl = ctk.CTkLabel(
             self._about_card,
@@ -499,6 +603,8 @@ class InstallTab(ctk.CTkFrame):
                 self._set_env_rows_placeholder()
             self._apply_accounts(self._accounts, sync=False)
             self._refresh_oauth_texts()
+            self._rebuild_accmgr_menu()
+            self._apply_update_ui()
             self._rebuild_catalog()
             self._apply_status_state()
             if self._busy:
@@ -588,6 +694,14 @@ class InstallTab(ctk.CTkFrame):
                     self._append_log(payload)
                 elif kind == "oauth_done":
                     self._on_oauth_done(payload)
+                elif kind == "accmgr_busy":
+                    self._update_accmgr_buttons()
+                elif kind == "accmgr_done":
+                    self._on_accmgr_done(payload)
+                elif kind == "upd_report":
+                    self._on_upd_report(payload)
+                elif kind == "upd_downloaded":
+                    self._on_upd_downloaded(payload)
                 elif kind == "done":
                     self._on_task_done(payload)
         except queue.Empty:
@@ -1012,6 +1126,9 @@ class InstallTab(ctk.CTkFrame):
     def _apply_accounts(self, accs: dict, *, sync: bool = True) -> None:
         self._accounts = accs or {}
         self._render_accounts_label((accs or {}).get("items") or [])
+        # Keep the Manage-account selector in sync even when no OAuth report is
+        # triggered (fresh2: the menu stayed ['—'] until a language switch).
+        self._rebuild_accmgr_menu()
         # keep the Google permissions (Colab only) section in sync with the list
         if sync:
             self._oauth_start_sync()
@@ -1113,6 +1230,10 @@ class InstallTab(ctk.CTkFrame):
             if items and (self._accounts or {}).get("items") != items:
                 self._accounts = {"items": items, "installed": True}
                 self._render_accounts_label(items)
+            # Always rebuild: reports also reveal pending/tokenless profiles that
+            # belong in the Manage-account selector even when the token list did
+            # not change.
+            self._rebuild_accmgr_menu()
         except Exception:  # noqa: BLE001
             pass
 
@@ -1596,11 +1717,455 @@ class InstallTab(ctk.CTkFrame):
             import colab_runtime as wc  # noqa: PLC0415
             items = wc.list_accounts()
             self._apply_accounts({"items": items, "installed": bool(items)})
+            self._rebuild_accmgr_menu()
         except Exception as exc:  # noqa: BLE001
             self.accounts_lbl.configure(
                 text=i18n.t("install.accounts_read_failed", exc), text_color=theme.BAD)
 
+    # ------------------------------------------------- account management (v1.3.0)
+    def _accmgr_modules(self):
+        """Lazily import account_admin/colab_runtime from voice/tools (headless-safe)."""
+        tools = os.path.join(paths.VOICE_DIR, "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        if paths.VOICE_DIR not in sys.path:
+            sys.path.insert(0, paths.VOICE_DIR)
+        import account_admin  # noqa: PLC0415
+        import colab_runtime as wc  # noqa: PLC0415
+
+        return account_admin, wc
+
+    def _accmgr_items(self) -> list[dict]:
+        """Accounts shown by the Manage-account row.
+
+        The OAuth inspection report is authoritative (it also lists pending and
+        tokenless profiles, e.g. a revoked account or one awaiting sign-in);
+        before that report arrives fall back to the token-only account list.
+        """
+        try:
+            oauth = getattr(self, "_oauth_accounts", None) or []
+            if oauth:
+                return [{"n": int(r.get("n") or 0),
+                         "email": r.get("email") or "",
+                         "has_token": bool(r.get("has_token")),
+                         "pending": bool(r.get("pending"))} for r in oauth]
+        except Exception:  # noqa: BLE001
+            pass
+        return list((self._accounts or {}).get("items") or [])
+
+    def _rebuild_accmgr_menu(self) -> None:
+        """Refresh the account selector of the Manage-account row."""
+        try:
+            items = self._accmgr_items()
+            active = 0
+            try:
+                import colab_runtime as wc  # noqa: PLC0415
+                active = int(wc.active_account() or 0)
+            except Exception:  # noqa: BLE001
+                active = 0
+            nums = [int(a.get("n") or 0) for a in items if a.get("n")]
+            if not nums:
+                self._accmgr_labels = []
+                self.accmgr_menu.configure(values=["—"], state="disabled")
+                self.accmgr_menu.set("—")
+                self._accmgr_n = 0
+            else:
+                labels = []
+                for a in items:
+                    email = a.get("email") or i18n.t("install.accounts_email_none")
+                    suffix = ""
+                    if a.get("pending") and not a.get("has_token"):
+                        suffix = " · " + i18n.tr("ожидает входа")
+                    labels.append("№%s — %s%s%s" % (a.get("n"), email, suffix,
+                                                    " ★" if int(a.get("n") or 0) == active else ""))
+                self._accmgr_labels = labels
+                self.accmgr_menu.configure(values=labels, state="normal")
+                sel_idx = 0
+                for i, a in enumerate(items):
+                    if int(a.get("n") or 0) == self._accmgr_n:
+                        sel_idx = i
+                        break
+                if not any(int(a.get("n") or 0) == self._accmgr_n for a in items):
+                    for i, a in enumerate(items):
+                        if int(a.get("n") or 0) == active:
+                            sel_idx = i
+                            break
+                    self._accmgr_n = int(items[sel_idx].get("n") or 0)
+                self.accmgr_menu.set(labels[sel_idx])
+            self._update_accmgr_buttons()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_accmgr_selected(self, label: str) -> None:
+        labels = getattr(self, "_accmgr_labels", []) or []
+        items = self._accmgr_items()
+        if label in labels:
+            idx = labels.index(label)
+            if 0 <= idx < len(items):
+                self._accmgr_n = int(items[idx].get("n") or 0)
+        self._update_accmgr_buttons()
+
+    def _accmgr_selected_label(self) -> str:
+        for a in self._accmgr_items():
+            if int(a.get("n") or 0) == self._accmgr_n:
+                return "%s (%s)" % (a.get("email") or i18n.t("install.accounts_email_none"),
+                                    "№%d" % self._accmgr_n)
+        return "№%d" % self._accmgr_n
+
+    def _update_accmgr_buttons(self) -> None:
+        can = bool(self._accmgr_n) and not self._accmgr_busy
+        for b in (getattr(self, "btn_acc_revoke", None), getattr(self, "btn_acc_remove", None)):
+            if b is not None:
+                try:
+                    b.configure(state=("normal" if can else "disabled"))
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def revoke_selected_account(self) -> None:
+        """Revoke the selected account's Google grant and clear its local token."""
+        if self._accmgr_busy:
+            return
+        n = int(self._accmgr_n or 0)
+        if not n:
+            self._set_status_key("install.accmgr.need_select", theme.WARN)
+            return
+        self._set_status_key("install.accmgr.revoking", theme.FG, n=n)
+        self._append_log(i18n.t("install.accmgr.revoking", n=n))
+        self._run_accmgr_task("revoke", n)
+
+    def remove_selected_account(self) -> None:
+        """Delete the selected local account profile (after confirmation)."""
+        if self._accmgr_busy:
+            return
+        n = int(self._accmgr_n or 0)
+        if not n:
+            self._set_status_key("install.accmgr.need_select", theme.WARN)
+            return
+        email = ""
+        for a in (self._accounts or {}).get("items") or []:
+            if int(a.get("n") or 0) == n:
+                email = a.get("email") or ""
+                break
+        try:
+            ok = messagebox.askyesno(
+                i18n.t("install.accmgr.remove_confirm_title"),
+                i18n.t("install.accmgr.remove_confirm", n=n, email=email or "—"),
+                parent=self.winfo_toplevel(),
+            )
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            return
+        self._set_status_key("install.accmgr.removing", theme.FG, n=n)
+        self._append_log(i18n.t("install.accmgr.removing", n=n))
+        self._run_accmgr_task("remove", n)
+
+    def _run_accmgr_task(self, action: str, n: int) -> None:
+        self._accmgr_busy = True
+        self._update_accmgr_buttons()
+        self._q_put("accmgr_busy", True)
+
+        def work() -> None:
+            res: dict = {}
+            err = ""
+            try:
+                admin, _wc = self._accmgr_modules()
+                fn = admin.revoke_access if action == "revoke" else admin.remove_account
+                res = fn(n) or {}
+                if not isinstance(res, dict):
+                    res = {"ok": bool(res)}
+            except Exception as exc:  # noqa: BLE001
+                import traceback
+                err = "%s: %s" % (type(exc).__name__, exc)
+                res = {"ok": False, "error": err}
+            self._q_put("accmgr_done", {"action": action, "n": n, "res": res})
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_accmgr_done(self, payload: dict) -> None:
+        self._accmgr_busy = False
+        action = payload.get("action") or ""
+        n = int(payload.get("n") or 0)
+        res = payload.get("res") or {}
+        ok = bool(res.get("ok"))
+        if action == "revoke":
+            if ok:
+                if res.get("revoked"):
+                    self._set_status(i18n.t("install.accmgr.revoke_ok", n=n), theme.GOOD)
+                    self._append_log(i18n.t("install.accmgr.revoke_ok", n=n))
+                else:
+                    self._set_status(i18n.t("install.accmgr.revoke_none", n=n), theme.WARN)
+                    self._append_log(i18n.t("install.accmgr.revoke_none", n=n))
+            else:
+                detail = str(res.get("detail") or res.get("error") or "")
+                self._set_status(i18n.t("install.accmgr.revoke_fail", n=n, detail=detail), theme.BAD)
+                self._append_log(i18n.t("install.accmgr.revoke_fail", n=n, detail=detail))
+        else:
+            if ok:
+                if res.get("revoke_ok") is False or res.get("revoke_error"):
+                    detail = str(res.get("revoke_error") or "n/a")
+                    self._set_status(i18n.t("install.accmgr.remove_ok_revoke_failed",
+                                            n=n, detail=detail), theme.WARN)
+                    self._append_log(i18n.t("install.accmgr.remove_ok_revoke_failed",
+                                            n=n, detail=detail))
+                else:
+                    self._set_status(i18n.t("install.accmgr.remove_ok", n=n), theme.GOOD)
+                    self._append_log(i18n.t("install.accmgr.remove_ok", n=n))
+                self._accmgr_n = 0
+            else:
+                err = str(res.get("error") or res.get("detail") or "")
+                self._set_status(i18n.t("install.accmgr.remove_fail", n=n, error=err), theme.BAD)
+                self._append_log(i18n.t("install.accmgr.remove_fail", n=n, error=err))
+        self.refresh()
+
+    # ------------------------------------------------- updates (v1.3.0)
+    def _upd_module(self):
+        import vl.updater as upd  # noqa: PLC0415
+        return upd
+
+    def _upd_release_url(self) -> str:
+        try:
+            return self._upd_module().release_page(self._upd_info or None)
+        except Exception:  # noqa: BLE001
+            return "https://github.com/AkitaFI/VirtualLive/releases/latest"
+
+    def _on_upd_auto_toggled(self) -> None:
+        try:
+            enabled = bool(self.upd_auto_var.get())
+            self._upd_module().set_auto_check(enabled)
+            self._append_log(i18n.t("install.update.auto") + (": ON" if enabled else ": OFF"))
+        except Exception as exc:  # noqa: BLE001
+            self._append_log("updates: %r" % (exc,))
+
+    def _maybe_auto_check_updates(self) -> None:
+        """Startup: run the check only when enabled and due (once per 24 h)."""
+        if getattr(self, "_shutdown_done", False):
+            return
+        try:
+            upd = self._upd_module()
+            if not upd.should_auto_check():
+                cached = upd.cached_update()
+                if cached:
+                    self._upd_info = cached
+                    self._apply_update_ui()
+                return
+            self._upd_info = upd.cached_update() or {}
+            self._apply_update_ui()
+            threading.Thread(target=self._upd_check_worker, args=(True, True),
+                             daemon=True).start()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def check_updates_now(self) -> None:
+        if self._upd_busy:
+            return
+        self._upd_busy = True
+        self._apply_update_ui()
+        threading.Thread(target=self._upd_check_worker, args=(False, False),
+                         daemon=True).start()
+
+    def _upd_check_worker(self, auto: bool, startup: bool = False) -> None:
+        info: dict = {}
+        try:
+            upd = self._upd_module()
+            info = upd.check_for_update(force=not auto) if not startup else upd.auto_check_startup(force=False)
+            if not info and auto:
+                info = upd.cached_update()
+        except Exception as exc:  # noqa: BLE001
+            info = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+        self._q_put("upd_report", {"info": info, "auto": auto, "startup": startup})
+
+    def _on_upd_report(self, payload: dict) -> None:
+        info = payload.get("info") or {}
+        auto = bool(payload.get("auto"))
+        if auto:
+            self._upd_busy = False
+        else:
+            self._upd_busy = False
+        self._upd_info = info if isinstance(info, dict) else {}
+        self._apply_update_ui()
+        if self._upd_info.get("ok"):
+            if self._upd_info.get("has_update"):
+                v = self._upd_info.get("latest") or "?"
+                self._set_status(i18n.t("install.update.available", version=v), theme.WARN)
+                self._append_log(i18n.t("install.update.available", version=v))
+            elif not auto or not self._upd_info.get("cached"):
+                self._set_status(i18n.t("install.update.up_to_date"), theme.GOOD)
+        else:
+            err = str(self._upd_info.get("error") or "")
+            if not auto:
+                self._set_status(i18n.t("install.update.failed", error=err), theme.WARN)
+            self._append_log("updates: " + i18n.t("install.update.failed", error=err or "?"))
+
+    def _apply_update_ui(self) -> None:
+        """Render the Updates card from ``self._upd_info`` / busy state."""
+        info = self._upd_info or {}
+        busy = bool(self._upd_busy)
+        try:
+            self.upd_cur_lbl.configure(
+                text=i18n.t("install.update.current", version=paths.APP_VERSION))
+        except Exception:  # noqa: BLE001
+            pass
+        state_txt, state_col = "", theme.DIM
+        notes = ""
+        has_update = bool(info.get("has_update")) and bool(info.get("latest"))
+        if busy:
+            state_txt = i18n.t("install.update.checking")
+            state_col = theme.FG
+        elif info.get("ok"):
+            if has_update:
+                state_txt = i18n.t("install.update.available", version=info.get("latest"))
+                state_col = theme.WARN
+                body = str(info.get("body") or "").strip()
+                if body:
+                    first = " ".join(body.split())
+                    notes = i18n.t("install.update.notes", notes=(first[:420] + ("…" if len(first) > 420 else "")))
+            else:
+                state_txt = i18n.t("install.update.up_to_date")
+                state_col = theme.GOOD
+        elif info.get("error"):
+            state_txt = i18n.t("install.update.offline")
+            state_col = theme.WARN
+        try:
+            self.upd_state_lbl.configure(text=state_txt, text_color=state_col)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.upd_notes_lbl.configure(text=notes)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.btn_upd_check.configure(state=("disabled" if busy else "normal"))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if has_update and not busy:
+                self.btn_upd_install.configure(
+                    state="normal",
+                    text=i18n.t("install.update.download", version=info.get("latest") or ""))
+            else:
+                self.btn_upd_install.configure(state="disabled")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def download_and_install_update(self) -> None:
+        """Download the new installer (SHA-256 verified), then start it."""
+        if self._upd_busy:
+            return
+        info = self._upd_info or {}
+        if not (info.get("has_update") and info.get("latest")):
+            self._set_status_key("install.update.up_to_date", theme.GOOD)
+            return
+        self._upd_busy = True
+        self._apply_update_ui()
+        self._cancel = threading.Event()
+        self._set_busy(True)
+        self._reset_progress(i18n.t("install.update.downloading", version=info.get("latest") or ""))
+        self._set_status(i18n.t("install.update.downloading", version=info.get("latest") or ""),
+                         theme.FG)
+        self._append_log(i18n.t("install.update.downloading", version=info.get("latest") or ""))
+
+        def progress(done, total):
+            self._q_put("progress", (done, total))
+
+        def work() -> None:
+            upd = self._upd_module()
+            res = upd.download_update(info, progress=progress, cancel=self._cancel.is_set,
+                                      log=lambda m: self._q_put("log", m))
+            self._q_put("upd_downloaded", res)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_upd_downloaded(self, res: dict) -> None:
+        self._upd_busy = False
+        self._set_busy(False)
+        self._prog["active"] = False
+        try:
+            self.progress.stop_pulse()
+            self.progress.set(1.0 if res.get("ok") else 0.0)
+            self.progress_lbl.configure(text="")
+        except Exception:  # noqa: BLE001
+            pass
+        if not res.get("ok"):
+            err = str(res.get("error") or "?")
+            self._set_status(i18n.t("install.update.failed", error=err), theme.BAD)
+            self._append_log(i18n.t("install.update.failed", error=err))
+            self._apply_update_ui()
+            return
+        self._apply_update_ui()
+        try:
+            upd = self._upd_module()
+            ver = str((self._upd_info or {}).get("latest") or res.get("version") or "")
+            if not sys.platform.startswith("win"):
+                self._set_status(i18n.t("install.update.manual_hint", path=res.get("path", "")),
+                                 theme.GOOD)
+                self._append_log(i18n.t("install.update.manual_hint", path=res.get("path", "")))
+                return
+            self._set_status(i18n.t("install.update.launching"), theme.GOOD)
+            self._append_log(i18n.t("install.update.launching"))
+            out = upd.apply_update(res.get("path", ""))
+            if not out.get("ok"):
+                self._set_status(i18n.t("install.update.failed", error=out.get("error", "")), theme.BAD)
+                self._append_log(i18n.t("install.update.failed", error=out.get("error", "")))
+                return
+            self._append_log(i18n.t("install.update.done", version=ver))
+            self._set_status(i18n.t("install.update.done", version=ver), theme.GOOD)
+            # Close the app so the installer can replace its files.  The setup
+            # keeps voices/accounts/models (see VirtualLive.iss).
+            top = None
+            try:
+                top = self.winfo_toplevel()
+            except Exception:  # noqa: BLE001
+                top = None
+            # Alternatively route through the tab when the shell app is not the
+            # top-level window (e.g. embedded/test roots): the tab's own
+            # shutdown must still run before the window closes.
+            if top is not None:
+                try:
+                    close = getattr(top, "_on_close", None)
+                    self._upd_close_fn = close if callable(close) else None
+                    if callable(close):
+                        self.after(1500, self._upd_close_app)
+                    else:
+                        self.after(1500, top.destroy)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(i18n.t("install.update.failed", error="%r" % (exc,)), theme.BAD)
+            self._append_log(i18n.t("install.update.failed", error="%r" % (exc,)))
+
+
     # ---------------------------------------------------------------- lifecycle
+    def _upd_close_app(self) -> None:
+        """Close the app after starting the Windows update installer.
+
+        The shell's ``_on_close`` is looked up at fire time so a patched/test
+        close hook is honoured; if the tab is embedded in a plain window, its
+        own ``shutdown()`` still runs before closing.
+        """
+        try:
+            top = self.winfo_toplevel()
+        except Exception:  # noqa: BLE001
+            top = None
+        fn = getattr(self, "_upd_close_fn", None)
+        if not callable(fn) or top is None:
+            fn = getattr(top, "_on_close", None) if top is not None else None
+        if callable(fn):
+            try:
+                fn()
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        if top is not None:
+            try:
+                top.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
     def shutdown(self) -> None:
         self._shutdown_done = True
         try:

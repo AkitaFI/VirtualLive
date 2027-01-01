@@ -49,6 +49,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -145,20 +146,165 @@ def f0_to_coarse_pitch(f0: np.ndarray) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- #
+# ONNX Runtime session helpers (providers / threads)
+# --------------------------------------------------------------------------- #
+_PROVIDER_ORDER = ("CUDAExecutionProvider", "DmlExecutionProvider",
+                   "CoreMLExecutionProvider", "CPUExecutionProvider")
+_BASE_CACHE: dict = {}
+_BASE_CACHE_LOCK = threading.Lock()
+_BASE_CACHE_MAX = 2
+
+
+def _provider_token(p) -> str:
+    return p[0] if isinstance(p, (tuple, list)) else str(p)
+
+
+def _file_sig(path: str) -> tuple:
+    try:
+        st = os.stat(path)
+        return (os.path.abspath(path), int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return (os.path.abspath(path), 0, 0)
+
+
+def _resolve_providers(providers=None) -> list:
+    """Pick ONNX Runtime providers: explicit > env > auto (CUDA->DML->CoreML->CPU).
+
+    ``RVC_PROVIDERS`` (comma separated, e.g. ``DmlExecutionProvider,CPUExecutionProvider``)
+    and ``RVC_DEVICE`` (``auto|cuda|dml|directml|coreml|cpu``) let the user force a
+    backend without code changes.  Explicit ``providers`` (tests/CLI) always win.
+    """
+    import onnxruntime as ort
+
+    def norm(items):
+        out = []
+        for p in items:
+            name = _provider_token(p).strip()
+            if not name:
+                continue
+            if name in ("DmlExecutionProvider", "CUDAExecutionProvider"):
+                out.append((name, {}))
+            else:
+                out.append(name)
+        if not any(_provider_token(p) == "CPUExecutionProvider" for p in out):
+            out.append("CPUExecutionProvider")
+        return out
+
+    if providers:
+        return norm(providers)
+    env_prov = os.environ.get("RVC_PROVIDERS", "").strip()
+    if env_prov:
+        return norm(env_prov.split(","))
+    want = os.environ.get("RVC_DEVICE", "").strip().lower()
+    avail = list(ort.get_available_providers())
+    if want in ("cpu", "dml", "directml", "cuda", "coreml"):
+        name = {"dml": "DmlExecutionProvider", "directml": "DmlExecutionProvider",
+                "cuda": "CUDAExecutionProvider", "coreml": "CoreMLExecutionProvider",
+                "cpu": "CPUExecutionProvider"}[want]
+        if name in avail or name == "CPUExecutionProvider":
+            return norm([name])
+        # requested backend unavailable -> auto fallback below
+    for name in _PROVIDER_ORDER:
+        if name in avail:
+            return norm([name])
+    return ["CPUExecutionProvider"]
+
+
+def _resolve_threads(threads: int = 0) -> int:
+    """intra-op threads: explicit > RVC_THREADS env > min(cpu_count, 8)."""
+    n = int(threads or 0)
+    if n <= 0:
+        try:
+            n = int(os.environ.get("RVC_THREADS", "0") or 0)
+        except ValueError:
+            n = 0
+    if n <= 0:
+        n = min(os.cpu_count() or 1, 8)
+    return max(1, min(n, 32))
+
+
+def make_session_options(threads: int = 0):
+    """Low-latency ORT SessionOptions shared by all RVC models.
+
+    * ORT_ENABLE_ALL: constant folding / layout / fusions (default in ORT is
+      already ALL, set explicitly so it does not depend on ORT defaults).
+    * ORT_SEQUENTIAL: no inter-op worker pool (shorter latency per small model).
+    * intra-op threads: bounded so RVC does not oversubscribe CPU alongside the
+      audio callback / Rust client on a 4-core PC.
+    """
+    import onnxruntime as ort
+
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    try:
+        so.intra_op_num_threads = _resolve_threads(threads)
+        so.inter_op_num_threads = 1
+    except Exception:  # noqa: BLE001
+        pass
+    return so
+
+
+def _create_session(model_path: str, providers: list, threads: int = 0):
+    """Create an InferenceSession, falling back to CPU if the GPU EP fails.
+
+    CUDA/DML can fail at session creation (missing cuDNN/DirectX device, OOM).
+    Falling back keeps the voice working instead of crashing the server; the
+    actually used providers are logged by the caller.
+    """
+    import onnxruntime as ort
+
+    opts = make_session_options(threads)
+    try:
+        return ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+    except Exception as exc:  # noqa: BLE001
+        if all(_provider_token(p) == "CPUExecutionProvider" for p in providers):
+            raise
+        print("[rvc] WARN: providers %s failed (%s: %s) — falling back to CPU" %
+              ([_provider_token(p) for p in providers], type(exc).__name__, str(exc)[:200]), flush=True)
+        return ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
+
+
+def _base_cache_get(key):
+    """Return a cached shared base session (rmvpe/contentvec) or None.
+
+    Voice switching reloads only the voice model: contentvec/rmvpe are the same
+    files for every voice and building their GPU sessions costs several seconds
+    on DirectML.  The cache key includes the file size/mtime, the provider list
+    and the thread count, so changing any of them rebuilds the session.
+    """
+    with _BASE_CACHE_LOCK:
+        obj = _BASE_CACHE.get(key)
+        if obj is not None:
+            _BASE_CACHE[key] = _BASE_CACHE.pop(key)  # LRU: move to end
+        return obj
+
+
+def _base_cache_put(key, obj) -> None:
+    with _BASE_CACHE_LOCK:
+        _BASE_CACHE[key] = obj
+        while len(_BASE_CACHE) > _BASE_CACHE_MAX:
+            _BASE_CACHE.pop(next(iter(_BASE_CACHE)))
+
+
+# --------------------------------------------------------------------------- #
 # RMVPE (ONNX) pitch extractor
 # --------------------------------------------------------------------------- #
 class RMVPEOnnx:
     def __init__(self, model_path: str, mel_basis_path: str, providers=None, threads: int = 0):
-        import onnxruntime as ort
-
-        so = ort.SessionOptions()
-        so.log_severity_level = 3
-        if threads > 0:
-            so.intra_op_num_threads = threads
-        self.sess = ort.InferenceSession(model_path, sess_options=so, providers=providers or ["CPUExecutionProvider"])
+        prov = providers or ["CPUExecutionProvider"]
+        key = ("rmvpe", _file_sig(model_path), _file_sig(mel_basis_path),
+               tuple(_provider_token(p) for p in prov), _resolve_threads(threads))
+        cached = _base_cache_get(key)
+        if cached is not None:
+            self.__dict__.update(cached.__dict__)
+            return
+        self.sess = _create_session(model_path, prov, threads)
         self.mel_basis = np.load(mel_basis_path).astype(np.float32)  # (128, 513)
         self.cents = np.pad(CENTS_MAPPING, (4, 4))
         self.providers = self.sess.get_providers()
+        _base_cache_put(key, self)
 
     def _log_mel(self, x16: np.ndarray) -> np.ndarray:
         mag = _stft_magnitude(x16, 1024, HOP16)           # (513, t)
@@ -197,14 +343,16 @@ class RMVPEOnnx:
 # --------------------------------------------------------------------------- #
 class ContentVecOnnx:
     def __init__(self, model_path: str, providers=None, threads: int = 0):
-        import onnxruntime as ort
-
-        so = ort.SessionOptions()
-        so.log_severity_level = 3
-        if threads > 0:
-            so.intra_op_num_threads = threads
-        self.sess = ort.InferenceSession(model_path, sess_options=so, providers=providers or ["CPUExecutionProvider"])
+        prov = providers or ["CPUExecutionProvider"]
+        key = ("contentvec", _file_sig(model_path),
+               tuple(_provider_token(p) for p in prov), _resolve_threads(threads))
+        cached = _base_cache_get(key)
+        if cached is not None:
+            self.__dict__.update(cached.__dict__)
+            return
+        self.sess = _create_session(model_path, prov, threads)
         self.providers = self.sess.get_providers()
+        _base_cache_put(key, self)
 
     def features(self, x16: np.ndarray) -> np.ndarray:
         """ContentVec features, float32 (Tcv, 768) at 50 fps."""
@@ -235,10 +383,19 @@ class IndexSearcher:
         if max_rows and max_rows < n_total:
             step = int(np.ceil(n_total / max_rows))
             raw = raw[::step][:max_rows]
-        self.rows_f16 = np.ascontiguousarray(raw).astype(np.float16)
+        # index.npy is already fp16 (RVC faiss export): keep the memmap-backed
+        # fp16 view instead of copying 91 MB for no reason.  The fp32 matrix
+        # used by the CPU search is built lazily once (see _cpu_cache()).
+        if raw.dtype != np.float16:
+            self.rows_f16 = np.ascontiguousarray(raw).astype(np.float16)
+        else:
+            self.rows_f16 = np.ascontiguousarray(raw)
         self.n_rows = self.rows_f16.shape[0]
         self.device = "cpu"
         self._torch = None
+        self._lock = threading.Lock()
+        self._R = None       # cached float32 rows for the CPU search
+        self._r2 = None      # cached squared row norms
 
         if use_torch:
             try:
@@ -255,6 +412,28 @@ class IndexSearcher:
         if verbose:
             print("[index] %d rows x %d (k=%d) search backend=%s" %
                   (self.n_rows, self.rows_f16.shape[1], self.k, self.device), flush=True)
+
+    def _cpu_cache(self):
+        """Build (rows_f32, row_norm_sq) once.
+
+        Rebuilding ``rows_f16.astype(float32)`` + row norms on every chunk cost
+        ~350-540 ms per 0.5 s chunk on this PC (measured, girl_1 59k rows); the
+        cached matrix brings the search to ~75-80 ms.  Memory: N*768*4 bytes
+        (~180 MB for 59k rows) — acceptable on a 4 GB+ PC and on Colab.
+        """
+        R, r2 = self._R, self._r2
+        if R is not None and r2 is not None:
+            return R, r2
+        with self._lock:
+            if self._R is None or self._r2 is None:
+                n = self.rows_f16.shape[0]
+                R = np.empty((n, self.rows_f16.shape[1]), dtype=np.float32)
+                chunk = 16384
+                for s in range(0, n, chunk):
+                    R[s:s + chunk] = self.rows_f16[s:s + chunk]
+                self._R = R
+                self._r2 = (R * R).sum(axis=1)
+            return self._R, self._r2
 
     def search(self, q: np.ndarray) -> np.ndarray:
         """q: (T, 768) float32 -> (T, 768) float32 weighted top-k average."""
@@ -275,13 +454,12 @@ class IndexSearcher:
                 out += rows_t[idx[:, j]] * w[:, j:j + 1]
             return out.cpu().numpy()
 
-        # numpy CPU: rows in fp32 for BLAS speed; process in row chunks to bound RAM.
-        R = self.rows_f16.astype(np.float32)
-        r2 = (R * R).sum(axis=1)
+        # numpy CPU: cached fp32 rows, processed in row chunks to bound peak RAM.
+        R, r2 = self._cpu_cache()
         q2 = (q * q).sum(axis=1)
         best_d = np.full((q.shape[0], k), np.inf, dtype=np.float32)
         best_i = np.zeros((q.shape[0], k), dtype=np.int64)
-        chunk = 8192
+        chunk = 16384
         for s in range(0, R.shape[0], chunk):
             Rs = R[s:s + chunk]
             d = q2[:, None] + r2[None, s:s + chunk] - 2.0 * (q @ Rs.T)
@@ -357,38 +535,39 @@ class RVCPipeline:
             with open(self.rvc_json_path, "r", encoding="utf-8") as f:
                 self.meta = json.load(f)
 
-        providers = c.providers
-        if providers is None:
-            import onnxruntime as ort
-
-            avail = ort.get_available_providers()
-            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if "CUDAExecutionProvider" in avail else ["CPUExecutionProvider"]
+        providers = _resolve_providers(c.providers)
         self.providers = providers
 
         t0 = time.perf_counter()
         self.rmvpe = RMVPEOnnx(self.rmvpe_path, self.mel_basis_path, providers, c.threads)
         self.contentvec = ContentVecOnnx(self.contentvec_path, providers, c.threads)
-        import onnxruntime as ort
-
-        so = ort.SessionOptions()
-        so.log_severity_level = 3
-        if c.threads > 0:
-            so.intra_op_num_threads = c.threads
-        self.voice = ort.InferenceSession(self.voice_path, sess_options=so, providers=providers)
+        self.voice = _create_session(self.voice_path, providers, c.threads)
         self.voice_inputs = [i.name for i in self.voice.get_inputs()]
         self.voice_providers = self.voice.get_providers()
         self.load_sec = time.perf_counter() - t0
 
         self.index = None
+        self.index_load_sec = 0.0
         if c.index_rate > 0 and os.path.isfile(self.index_path):
+            t_idx = time.perf_counter()
             self.index = IndexSearcher(
                 self.index_path, device=c.index_device, max_rows=c.index_rows,
                 k=c.index_k, use_torch=c.use_torch_index, verbose=c.verbose,
             )
+            self.index_load_sec = time.perf_counter() - t_idx
         if c.verbose:
-            print("[rvc] models loaded in %.2fs | voice providers=%s | rvc.json=%s" %
-                  (self.load_sec, self.voice_providers, {k: self.meta.get(k) for k in
+            print("[rvc] models loaded in %.2fs (index %.2fs) | providers=%s | voice providers=%s | rvc.json=%s" %
+                  (self.load_sec, self.index_load_sec, [_provider_token(p) for p in providers],
+                   self.voice_providers, {k: self.meta.get(k) for k in
                    ("sr", "version", "base", "epochs", "f0_median", "has_index")}), flush=True)
+
+    def release(self) -> None:
+        """Drop the per-voice ONNX session and index cache (base models stay cached)."""
+        try:
+            self.voice = None
+        except Exception:  # noqa: BLE001
+            pass
+        self.index = None
 
     # ------------------------------------------------------------------ #
     @property

@@ -167,6 +167,7 @@ TEXTS: dict[str, tuple[str, str]] = {
     "nav.language": ("Language", "Язык"),
     "status.ready": ("ready", "готово"),
     "shell.github": ("Project GitHub ↗", "GitHub проекта ↗"),
+    "shell.update_available": ("update {version} available", "доступно обновление {version}"),
     "shell.login_start_failed": ("Could not start sign-in: %s", "Не удалось начать вход: %s"),
     "shell.tab_failed": ("Could not open the “{name}” section", "Не удалось открыть раздел «{name}»"),
     "shell.retry": ("Retry", "Повторить"),
@@ -235,6 +236,80 @@ TEXTS: dict[str, tuple[str, str]] = {
     "install.open_voices_dir": ("Open voices folder", "Открыть папку голосов"),
     "install.open_models_dir": ("Open models folder", "Открыть папку моделей"),
     "install.open_logs": ("Open logs", "Открыть логи"),
+    # --- updates card (v1.3.0) ---
+    "install.step.updates": ("UPDATES", "ОБНОВЛЕНИЯ"),
+    "install.step.updates.sub": ("Check for a new version; nothing is installed without your click",
+                                 "Проверка новой версии; ничего не ставится без вашего нажатия"),
+    "install.update.current": ("Installed version: {version}", "Установленная версия: {version}"),
+    "install.update.auto": ("Check for updates automatically (once a day)",
+                            "Проверять обновления автоматически (раз в сутки)"),
+    "install.update.check": ("↻  Check now", "↻  Проверить обновления"),
+    "install.update.checking": ("Checking for updates…", "Проверяю обновления…"),
+    "install.update.up_to_date": ("✓ You have the latest version.", "✓ У вас последняя версия."),
+    "install.update.available": ("New version {version} is available.", "Доступна новая версия {version}."),
+    "install.update.notes": ("What's new: {notes}", "Что нового: {notes}"),
+    "install.update.download": ("⬇  Download & install {version}", "⬇  Скачать и установить {version}"),
+    "install.update.downloading": ("Downloading the update {version}…", "Скачиваю обновление {version}…"),
+    "install.update.verifying": ("Verifying the downloaded update (SHA-256)…",
+                                 "Проверяю скачанное обновление (SHA-256)…"),
+    "install.update.launching": ("Starting the installer — VirtualLive will close. The app files are updated; "
+                                 "voices, accounts and models are kept.",
+                                 "Запускаю установщик — VirtualLive закроется. Файлы приложения обновятся, "
+                                 "голоса, аккаунты и модели сохранятся."),
+    "install.update.done": ("The update {version} is ready — follow the installer window.",
+                            "Обновление {version} готово — следуйте окну установщика."),
+    "install.update.failed": ("Could not check for updates: {error}",
+                              "Не удалось проверить обновления: {error}"),
+    "install.update.offline": ("Could not check for updates (offline or GitHub unavailable). You can retry later "
+                               "or download from the release page.",
+                               "Не удалось проверить обновления (нет сети или GitHub недоступен). Можно повторить "
+                               "позже или скачать со страницы релизов."),
+    "install.update.release_page": ("Open the release page ↗", "Открыть страницу релизов ↗"),
+    "install.update.manual_note": ("On Linux and macOS the update is downloaded manually from the release page; "
+                                   "voices, accounts and models are preserved by the installer/updater scripts.",
+                                   "В Linux и macOS обновление скачивается вручную со страницы релизов; "
+                                   "голоса, аккаунты и модели сохраняются установщиком/скриптом обновления."),
+    "install.update.assign": ("Update", "Обновление"),
+    "install.update.manual_hint": ("Downloaded: {path}. Run the installer / replace the app from the archive — "
+                                   "your data stays in the app folder.",
+                                   "Скачано: {path}. Запустите установщик / замените приложение из архива — "
+                                   "данные останутся в папке приложения."),
+    "install.update.last_checked": ("Last checked: {when}", "Последняя проверка: {when}"),
+    # --- account management (v1.3.0) ---
+    "install.accmgr.title": ("Manage Google account", "Управление Google-аккаунтом"),
+    "install.accmgr.note": ("Remove a Google account from this PC or revoke its Google access. "
+                            "Revoking clears the local token and the Google grant; the profile folder stays "
+                            "until you remove the account. Voices, models and settings are not touched.",
+                            "Удалить Google-аккаунт с этого ПК или отозвать его доступ в Google. "
+                            "Отзыв очищает локальный токен и доступ Google; папка профиля остаётся, пока вы "
+                            "не удалите аккаунт. Голоса, модели и настройки не затрагиваются."),
+    "install.accmgr.selector": ("Account", "Аккаунт"),
+    "install.accmgr.revoke": ("Revoke Google access", "Отозвать доступ Google"),
+    "install.accmgr.remove": ("Remove account", "Удалить аккаунт"),
+    "install.accmgr.revoking": ("Revoking Google access for account #{n}…", "Отзываю доступ Google у аккаунта №{n}…"),
+    "install.accmgr.removing": ("Removing account #{n}…", "Удаляю аккаунт №{n}…"),
+    "install.accmgr.revoke_ok": ("Google access revoked for account #{n}. Its token was cleared — sign in again "
+                                 "to use this account.", "Доступ Google для аккаунта №{n} отозван. Токен очищен — "
+                                 "войдите снова, чтобы использовать этот аккаунт."),
+    "install.accmgr.revoke_none": ("Account #{n} had no token — nothing to revoke.", "У аккаунта №{n} нет токена — отзывать нечего."),
+    "install.accmgr.revoke_fail": ("Could not revoke Google access for account #{n}: {detail}",
+                                   "Не удалось отозвать доступ Google у аккаунта №{n}: {detail}"),
+    "install.accmgr.remove_confirm_title": ("Remove account", "Удалить аккаунт"),
+    "install.accmgr.remove_confirm": ("Remove account #{n} ({email})?\n\nIts Google access will be revoked (best effort) "
+                                      "and the local profile voice/accounts/account{n} will be deleted. Voices, models and "
+                                      "settings are not affected. This cannot be undone.",
+                                      "Удалить аккаунт №{n} ({email})?\n\nЕго доступ Google будет отозван (по возможности), "
+                                      "а локальный профиль voice/accounts/account{n} удалён. Голоса, модели и настройки "
+                                      "не затрагиваются. Отменить это нельзя."),
+    "install.accmgr.remove_ok": ("Account #{n} removed.", "Аккаунт №{n} удалён."),
+    "install.accmgr.remove_ok_revoke_failed": ("Account #{n} removed, but its Google grant could not be revoked "
+                                               "({detail}). Revoke it manually at myaccount.google.com/permissions.",
+                                               "Аккаунт №{n} удалён, но доступ Google отозвать не удалось ({detail}). "
+                                               "Отзовите вручную на myaccount.google.com/permissions."),
+    "install.accmgr.remove_fail": ("Could not remove account #{n}: {error}", "Не удалось удалить аккаунт №{n}: {error}"),
+    "install.accmgr.no_accounts": ("No Google accounts to manage.", "Нет Google-аккаунтов для управления."),
+    "install.accmgr.need_select": ("Select an account first.", "Сначала выберите аккаунт."),
+    "install.accmgr.manual_revoke": ("Manual revoke: myaccount.google.com/permissions", "Вручную: myaccount.google.com/permissions"),
     "install.install_log": ("INSTALL LOG", "ЖУРНАЛ УСТАНОВКИ"),
     "install.all_ready": ("✓ Everything is ready", "✓ Всё готово к работе"),
     "install.left": ("Left: {items}", "Осталось: {items}"),
@@ -395,11 +470,13 @@ TEXTS: dict[str, tuple[str, str]] = {
 _EN_RU: dict[str, str] = {}
 
 
-def t(key: str, **fmt) -> str:
+def t(key: str, *args, **fmt) -> str:
     """Translate a key from :data:`TEXTS` into the current language.
 
     ``t("install.task.voice", name="Demo")`` formats ``{name}`` placeholders;
-    missing keys fall back to the key itself (never raises).
+    a single positional argument fills a ``%s`` / ``{0}`` placeholder too
+    (``t("install.log_ok", msg)``), which older call sites rely on.  Missing
+    keys fall back to the key itself (never raises).
     """
     lang = current_language()
     pair = TEXTS.get(key)
@@ -407,12 +484,18 @@ def t(key: str, **fmt) -> str:
         text = key
     else:
         text = pair[1] if lang == "ru" else pair[0]
-    if fmt:
+    if fmt or args:
         try:
-            return text.format(**fmt)
+            if fmt:
+                return text.format(**fmt)
+            if "{" in text:
+                return text.format(*args)
+            return text % (args[0] if len(args) == 1 else args)
         except Exception:  # noqa: BLE001
             try:
-                return text % tuple(fmt.values())
+                if fmt:
+                    return text % tuple(fmt.values())
+                return text % (args[0] if len(args) == 1 else args)
             except Exception:  # noqa: BLE001
                 return text
     return text

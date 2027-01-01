@@ -92,11 +92,20 @@ root, with the bundled runtime or a dev venv):
 # shell + Install tab (headless-friendly; needs a display on Windows)
 <python> vl/smoke_shell.py
 
+# updates + account management UI
+<python> -m vl.smoke_updater
+
+# voice switch / settings / watchdog / lifecycle (headless + real local server)
+<python> voice/tools/smoke_voice_switch.py
+
+# account revoke/remove backend (temp VL_ACCOUNTS_DIR only)
+<python> voice/tools/smoke_accounts_admin.py
+
 # byte-compile everything
 <python> -m compileall -q app.py vl voice faceswap
 
-# voice watchdog logic (no Colab needed)
-<python> voice/tools/smoke_watchdog.py
+# voice tab + watchdog logic (no Colab needed)
+<python> -m voice.tools.smoke_voice_tab
 
 # face swap: pure-blending / DLC-look smoke (needs faceswap models for full runs)
 cd faceswap && <python> tools/smoke_dlc_parity.py
@@ -108,8 +117,8 @@ Packaging changes should be verified with:
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1 -SkipRvcClient    # if runtime already staged
 pwsh -File packaging\windows\build.ps1 -Clean                     # Windows installer
-bash packaging/linux/build.sh --version 1.2.0 --outdir dist       # Linux
-bash packaging/macos/build.sh --version 1.2.0 --outdir dist       # macOS
+bash packaging/linux/build.sh --version 1.3.0 --outdir dist       # Linux
+bash packaging/macos/build.sh --version 1.3.0 --outdir dist       # macOS
 ```
 
 If your change touches requirements, re-verify at least the import self-check
@@ -132,10 +141,21 @@ from the build scripts and update `packaging/requirements/README.md`.
 
 ## Reporting bugs / feature requests
 
-Open a GitHub issue with: OS + version, what you did, what you expected, what
-happened, and relevant logs (`logs/`, `voice/logs/launcher.log`,
-`faceswap/logs/`, installer log `%TEMP%\Setup Log*.txt`). For security issues
-use private reporting — see [SECURITY.md](SECURITY.md).
+Open a GitHub issue using the templates in `.github/ISSUE_TEMPLATE/`
+(`bug_report.yml`, `feature_request.yml` — both English/Russian): OS + version,
+what you did, what you expected, what happened, and relevant logs (`logs/`,
+`voice/logs/launcher.log`, `faceswap/logs/`, installer log
+`%TEMP%\Setup Log*.txt`). **Never paste tokens, `voice/accounts/**`, keyring
+files, e-mails or personal media into an issue** — redact them first. For
+security issues use private reporting — see [SECURITY.md](SECURITY.md); the
+issue chooser (`.github/ISSUE_TEMPLATE/config.yml`) links to GitHub Security
+Advisories and does not offer a public security template.
+
+Pull requests: describe **what**, **why** and **how you tested** it using
+`.github/PULL_REQUEST_TEMPLATE.md`; no secrets or personal data in the diff;
+keep AGPL-3.0 notices intact; update docs (README/README_RU, PRIVACY, SECURITY,
+THIRD_PARTY, this file or `docs/DEV_SPEC.md`) when behaviour, settings, Google
+permissions, updates or account management change.
 
 ## Code of conduct
 

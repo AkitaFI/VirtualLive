@@ -5,7 +5,7 @@
 Spawns ``mcp/virtuallive_mcp.py`` over stdio (newline-delimited JSON-RPC 2.0)
 and checks the protocol + tools end to end:
 
-  1. initialize (protocol echo, serverInfo {name: virtuallive, version: 1.2.0}, capabilities.tools)
+  1. initialize (protocol echo, serverInfo {name: virtuallive, version: 1.3.0}, capabilities.tools)
   2. notifications/initialized (no reply)
   3. ping
   4. tools/list (proper JSON Schema inputSchema for every tool)
@@ -339,7 +339,7 @@ def main(argv=None) -> int:
         res = init.get("result") or {}
         info = res.get("serverInfo") or {}
         caps = res.get("capabilities") or {}
-        check("initialize", ok and info.get("name") == "virtuallive" and info.get("version") == "1.2.0"
+        check("initialize", ok and info.get("name") == "virtuallive" and info.get("version") == "1.3.0"
               and res.get("protocolVersion") in ("2025-03-26", "2024-11-05", "2025-06-18", "2025-11-25")
               and "tools" in caps,
               "serverInfo=%s protocol=%s capabilities=%s" % (info, res.get("protocolVersion"), list(caps)))
