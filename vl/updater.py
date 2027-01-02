@@ -452,8 +452,17 @@ def download_update(info: dict, progress=None, cancel=None, log=None,
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "download failed: %s" % (exc,), "path": ""}
     if expected_sha:
+        # Report the verification phase explicitly (0 of <size>) so the Updates
+        # card can show a determinate "Verifying · N%" bar instead of jumping
+        # from 100 % straight to "starting the installer".
         try:
-            got = downloads.sha256_file(dest)
+            vsize = os.path.getsize(dest)
+            if progress:
+                try:
+                    progress(0, vsize)
+                except Exception:  # noqa: BLE001
+                    pass
+            got = downloads.sha256_file(dest, progress=progress)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": "sha256 failed: %s" % (exc,), "path": dest}
         if got.lower() != expected_sha.lower():

@@ -23,7 +23,7 @@
 #     official pkg from existential.audio and runs installer with admin rights.
 set -euo pipefail
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 OUTDIR="dist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NO_DMG=0

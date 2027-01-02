@@ -232,6 +232,22 @@ TEXTS: dict[str, tuple[str, str]] = {
         "Голос: RVC v2 (ONNX), Colab T4 или локальная GPU. Замена лиц: пайплайн Deep-Live-Cam "
         "(InsightFace inswapper + buffalo_l). Репозиторий: {url}",
     ),
+    "install.about_disclaimer": (
+        "No data collection: there is no telemetry, analytics or crash reporting — the maintainers "
+        "receive nothing. The app is provided “as is”, without warranty (AGPL-3.0 §15–16). "
+        "You are solely responsible for how you use it and for what you create or process "
+        "(consent, copyright, platform rules and the law); the maintainers accept no liability. "
+        "See PRIVACY.md / NOTICE.md in the app folder.",
+        "Сбор данных отсутствует: нет телеметрии, аналитики и отправки отчётов о падениях — "
+        "сопровождающие ничего не получают. Приложение предоставляется «как есть», без гарантий "
+        "(AGPL-3.0 §15–16). Вы сами отвечаете за использование и за то, что создаёте или "
+        "обрабатываете (согласие людей, авторские права, правила платформ и закон); "
+        "сопровождающие ответственности не несут. См. PRIVACY.md / NOTICE.md в папке приложения.",
+    ),
+    "install.report_bug": ("🐞  Report a bug / idea…", "🐞  Сообщить об ошибке / идею…"),
+    "install.report_security": ("🔐  Security policy (private report)", "🔐  Безопасность (приватный отчёт)"),
+    "install.report_privacy": ("📄  Privacy & data", "📄  Приватность и данные"),
+    "install.open_notice": ("📜  License & notices", "📜  Лицензия и уведомления"),
     "install.open_app_dir": ("Open app folder", "Открыть папку приложения"),
     "install.open_voices_dir": ("Open voices folder", "Открыть папку голосов"),
     "install.open_models_dir": ("Open models folder", "Открыть папку моделей"),

@@ -56,18 +56,21 @@ def _cancelled(cancel: CancelCb) -> bool:
         return False
 
 
-def _emit(progress: ProgressCb, done: int, total: Optional[int]) -> None:
+def _emit(progress: ProgressCb, done: int, total: Optional[int],
+          force: bool = False) -> None:
     """Invoke *progress*, throttled to ~12 updates/s so the UI thread is not flooded.
 
-    The first update and any update after a pause always go through; the final
-    state is reported by the install tab when the task finishes.
+    The first update and any update after a pause always go through; ``force``
+    bypasses the throttle for phase transitions (e.g. "download finished, SHA-256
+    verification starts at 0 of <size>").  The final state is reported by the
+    install tab when the task finishes.
     """
     if progress is None:
         return
     now = time.monotonic()
     key = id(progress)
     last = _EMIT_LAST.get(key, 0.0)
-    if now - last < _EMIT_INTERVAL:
+    if not force and now - last < _EMIT_INTERVAL:
         return
     _EMIT_LAST[key] = now
     if len(_EMIT_LAST) > 256:  # prune stale entries from previous downloads
@@ -188,12 +191,17 @@ def _attempt(url: str, part: str, dest: str, expected_size: Optional[int],
                 done += len(buf)
                 _emit(progress, done, total)
 
+    # The download body is complete: make sure the UI sees 100 % before the
+    # (possibly long) SHA-256 verification phase starts.
+    _emit(progress, done, total, force=True)
     size = os.path.getsize(part)
     if expected_size and size != int(expected_size):
         raise DownloadError("размер не совпал: получено %d из %d байт" % (size, int(expected_size)))
     if expected_sha256:
-        _emit(progress, 0, None)
-        got = sha256_file(part, progress, cancel)
+        # Verification phase: report 0 of <size> (not 0 of unknown) so the UI can
+        # show a determinate "Verifying · N%" bar from the first instant.
+        _emit(progress, 0, size, force=True)
+        got = sha256_file(part, progress, cancel, total=size)
         if got.lower() != expected_sha256.lower():
             try:
                 os.remove(part)

@@ -464,7 +464,14 @@ legacy-режиме `dlc_look`. Затем `fs_bootstrap.py` поднимает 
    (последняя/доступна vX.Y.Z/не удалось), краткие заметки релиза и кнопка
    «Скачать и установить {версия}» + «Страница релиза». См. раздел
    «Обновления (`vl/updater.py`)».
-7. **О программе**: версия, ссылка на GitHub, лицензия, папки (открыть).
+7. **О программе**: версия, ссылка на GitHub, лицензия, папки (открыть);
+   строка-дисклеймер («открытый код / нет сбора данных / ответственность
+   пользователя», AGPL-3.0 §15–16) и кнопки-ссылки: «Сообщить об ошибке /
+   предложить идею» (`paths.ISSUES_URL` → GitHub Issues с шаблонами),
+   «Безопасность (приватный отчёт)» (`paths.SECURITY_URL` → SECURITY.md),
+   «Приватность и данные» (`paths.PRIVACY_URL`), «Лицензия и уведомления»
+   (`paths.NOTICE_URL`). Тексты — ключи `install.about_disclaimer` и
+   `install.report_*` в `vl/i18n.py` (EN+RU), обновляются `retranslate()`.
 
 Все долгие действия — в отдельных потоках, UI не блокируется; прогресс и
 логи в виджетах; отмена загрузок; ошибки показывать текстом (messagebox).
@@ -562,7 +569,7 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
 ### Каталог (`vl/catalog.py`)
 
 * `VOICE_CATALOG`: список словарей `{id, name, description, url, size, sha256,
-  filename}` — демо-голос из релиза (`.../releases/download/v1.3.0/voice-demo.zip`).
+  filename}` — демо-голос из релиза (`.../releases/download/v1.3.1/voice-demo.zip`).
 * `BASE_MODELS_URL` / `BASE_MODELS_ZIP` (`.../vl-base-models.zip`), ожидаемые
   имена файлов.
 * `FS_MODEL_URLS`: словарь `{filename: (url, size)}` для inswapper/gfpgan/buffalo.
@@ -650,9 +657,9 @@ def download(url, dest, *, expected_size=None, expected_sha256=None,
   Windows-раннер может собрать Inno (choco install innosetup / или ISCC уже
   есть? GitHub windows-latest имеет Inno Setup? Обычно нет; `choco install
   innosetup -y`). Локально Inno 6 из Antigravity — для теста.
-* Релиз `v1.3.0` ассеты: `VirtualLive-Setup-1.3.0.exe`,
-  `VirtualLive-1.3.0-linux-x64.tar.gz`, `VirtualLive-1.3.0-linux-amd64.deb`,
-  `VirtualLive-1.3.0-macos-arm64.dmg`, `VirtualLive-1.3.0-macos-x64.dmg` (если
+* Релиз `v1.3.1` ассеты: `VirtualLive-Setup-1.3.1.exe`,
+  `VirtualLive-1.3.1-linux-x64.tar.gz`, `VirtualLive-1.3.1-linux-amd64.deb`,
+  `VirtualLive-1.3.1-macos-arm64.dmg`, `VirtualLive-1.3.1-macos-x64.dmg` (если
   соберётся), `vl-base-models.zip`, `voice-demo.zip`, `SHA256SUMS.txt`.
 
 ### Локализация и брендинг

@@ -22,9 +22,14 @@ import os
 import sys
 
 APP_NAME = "VirtualLive"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 APP_ID = "VirtualLive"
 APP_URL = "https://github.com/AkitaFI/VirtualLive"
+# Links used by the in-app About card (bug report / security / privacy).
+ISSUES_URL = APP_URL + "/issues/new/choose"
+SECURITY_URL = APP_URL + "/blob/main/SECURITY.md"
+PRIVACY_URL = APP_URL + "/blob/main/PRIVACY.md"
+NOTICE_URL = APP_URL + "/blob/main/NOTICE.md"
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -102,6 +107,7 @@ def fs_models_state() -> dict:
 
 __all__ = [
     "APP_NAME", "APP_VERSION", "APP_ID", "APP_URL",
+    "ISSUES_URL", "SECURITY_URL", "PRIVACY_URL", "NOTICE_URL",
     "ROOT", "VOICE_DIR", "FACE_DIR", "ASSETS_DIR", "CLOUD_PACK",
     "BASE_MODELS_DIR", "VOICES_DIR", "ACCOUNTS_DIR", "FS_MODELS_DIR",
     "CACHE_DIR", "RUNTIME_DIR", "LOGS_DIR",

@@ -546,7 +546,7 @@ class InstallTab(ctk.CTkFrame):
         self._reg(lambda: self.about_lbl.configure(
             text=i18n.t("install.about_text", version=paths.APP_VERSION, url=paths.APP_URL)))
         arow2 = ctk.CTkFrame(self._about_card, fg_color="transparent")
-        arow2.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 14))
+        arow2.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 8))
         for key, cmd in (
             ("install.open_app_dir", lambda: self._open_dir(paths.ROOT)),
             ("install.open_voices_dir", lambda: self._open_dir(paths.VOICES_DIR)),
@@ -555,6 +555,24 @@ class InstallTab(ctk.CTkFrame):
             ("shell.github", lambda: plat.open_url(paths.APP_URL)),
         ):
             self._button(arow2, key, cmd, height=34, font_size=11).pack(side="left", padx=(0, 8))
+        # In-app disclaimer (open-source / no data collection / responsibility)
+        # plus reporting + policy links, so the user does not need the README.
+        self.about_disc_lbl = ctk.CTkLabel(
+            self._about_card, text=i18n.t("install.about_disclaimer"),
+            text_color=theme.DIM_2, font=_font(10), justify="left", anchor="w",
+            wraplength=860)
+        self.about_disc_lbl.grid(row=3, column=0, sticky="w", padx=18, pady=(0, 8))
+        self._reg(lambda: self.about_disc_lbl.configure(
+            text=i18n.t("install.about_disclaimer")))
+        arow3 = ctk.CTkFrame(self._about_card, fg_color="transparent")
+        arow3.grid(row=4, column=0, sticky="w", padx=18, pady=(0, 14))
+        for key, cmd in (
+            ("install.report_bug", lambda: plat.open_url(paths.ISSUES_URL)),
+            ("install.report_security", lambda: plat.open_url(paths.SECURITY_URL)),
+            ("install.report_privacy", lambda: plat.open_url(paths.PRIVACY_URL)),
+            ("install.open_notice", lambda: plat.open_url(paths.NOTICE_URL)),
+        ):
+            self._button(arow3, key, cmd, height=34, font_size=11).pack(side="left", padx=(0, 8))
 
         # log
         log_card = ctk.CTkFrame(scroll, **theme.card_kwargs())
@@ -810,7 +828,18 @@ class InstallTab(ctk.CTkFrame):
         if not active:
             return
         try:
-            if total and total > 0 and p["phase"] != "verifying":
+            if p["phase"] == "verifying":
+                # Verifying hashes the file in chunks: show a determinate bar
+                # when the size is known (downloads.py emits (0, size)), else
+                # fall back to an indeterminate sweep.
+                if total and total > 0:
+                    if getattr(self.progress, "_indeterminate", False):
+                        self.progress.stop_pulse(value=done / float(total))
+                        self.progress.start_pulse(indeterminate=False)
+                    self.progress.set(done / float(total))
+                else:
+                    self.progress.start_pulse(indeterminate=True)
+            elif total and total > 0:
                 if getattr(self.progress, "_indeterminate", False):
                     self.progress.stop_pulse(value=done / float(total))
                     self.progress.start_pulse(indeterminate=False)
@@ -823,6 +852,8 @@ class InstallTab(ctk.CTkFrame):
 
     def _eta_seconds(self) -> Optional[float]:
         p = self._prog
+        if p.get("phase") == "verifying":
+            return None  # verification has no meaningful network ETA
         total = p.get("total")
         done = p.get("done", 0)
         rate = p.get("rate", 0.0)
@@ -1943,11 +1974,16 @@ class InstallTab(ctk.CTkFrame):
             return
         try:
             upd = self._upd_module()
-            if not upd.should_auto_check():
-                cached = upd.cached_update()
-                if cached:
-                    self._upd_info = cached
-                    self._apply_update_ui()
+            if not upd.auto_check_enabled():
+                # Auto-check is off: do not surprise the user with an old cached
+                # "update available" notice on tab open; "Check now" still works.
+                return
+            if not upd.should_auto_check() or getattr(self, "_upd_info", None):
+                if not self._upd_info:
+                    cached = upd.cached_update()
+                    if cached:
+                        self._upd_info = cached
+                        self._apply_update_ui()
                 return
             self._upd_info = upd.cached_update() or {}
             self._apply_update_ui()

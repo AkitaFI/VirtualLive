@@ -198,6 +198,19 @@ def test_download(upd) -> None:
                   bool(res.get("ok")) and res.get("sha256") == sha
                   and os.path.isfile(res.get("path", "")), "%.1f KB" % (len(payload) / 1024))
             check("download progress reported", len(prog) >= 1)
+            # Verification phase must be signalled as (0, size): the UI can then
+            # show a determinate "Verifying · N%" bar (fresh2: it used to be
+            # (0, None) and the bar stayed indeterminate at ~80-90 %).
+            after_dl = False
+            verify_start = False
+            for d, t in prog:
+                if t == len(payload) and d == len(payload):
+                    after_dl = True
+                if after_dl and d == 0 and t == len(payload):
+                    verify_start = True
+                    break
+            check("download signals the SHA-256 verification phase as (0, size)",
+                  verify_start, "events=%s" % (prog[:6],))
             with open(os.path.join(work, "SHA256SUMS.txt"), "w", encoding="utf-8") as f:
                 f.write("%s  %s\n" % ("0" * 64, exe_name))
             try:
@@ -274,6 +287,46 @@ def test_ui() -> None:
               "Установленная версия" in tab.upd_cur_lbl.cget("text")
               and tab.btn_acc_revoke.cget("text") == "Отозвать доступ Google"
               and tab.btn_acc_remove.cget("text") == "Удалить аккаунт")
+        # In-app disclaimer + reporting links (About card, v1.3.1)
+        from vl import paths
+        disc_ru = str(tab.about_disc_lbl.cget("text"))
+        check("RU About disclaimer: no data collection + responsibility",
+              "Сбор данных отсутствует" in disc_ru and "телеметрии" in disc_ru
+              and "ответственности не несут" in disc_ru,
+              disc_ru[:90])
+        i18n.set_language("en", persist=False)
+        tab.retranslate()
+        root.update()
+        disc_en = str(tab.about_disc_lbl.cget("text"))
+        check("EN About disclaimer: no data collection + responsibility",
+              "No data collection" in disc_en and "no telemetry" in disc_en
+              and "solely responsible" in disc_en and "no liability" in disc_en,
+              disc_en[:90])
+        about_label_texts = []
+
+        def _scan(w):
+            for c in w.winfo_children():
+                try:
+                    t = c.cget("text")
+                except Exception:  # noqa: BLE001
+                    t = ""
+                if isinstance(t, str):
+                    about_label_texts.append(t)
+                _scan(c)
+
+        _scan(tab._about_card)
+        check("About card: bug report / security / privacy / license links present",
+              any("Report a bug" in t for t in about_label_texts)
+              and any("Security policy" in t for t in about_label_texts)
+              and any("Privacy & data" in t for t in about_label_texts)
+              and any("License & notices" in t for t in about_label_texts),
+              str([t for t in about_label_texts if t.startswith(("🐞", "🔐", "📄", "📜"))][:4]))
+        check("About card: links point at GitHub (issues, security, privacy, notice)",
+              paths.ISSUES_URL.endswith("/issues/new/choose")
+              and paths.SECURITY_URL.endswith("/blob/main/SECURITY.md")
+              and paths.PRIVACY_URL.endswith("/blob/main/PRIVACY.md")
+              and paths.NOTICE_URL.endswith("/blob/main/NOTICE.md")
+              and paths.APP_URL.startswith("https://github.com/AkitaFI/VirtualLive"))
         tab.shutdown()
     finally:
         if old_auto is None:

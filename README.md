@@ -227,8 +227,8 @@ they are downloaded from the Install tab:
 
 | Item | Where | Size |
 |---|---|---|
-| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.3.0`, `vl-base-models.zip` | ~262 MB |
-| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.3.0`, `voice-demo.zip` | ~127 MB |
+| Base voice models (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | release `v1.3.1`, `vl-base-models.zip` | ~262 MB |
+| Demo voice "Amelia" (RVC v2, 48 kHz, TITAN Medium, 216 epochs) | release `v1.3.1`, `voice-demo.zip` | ~127 MB |
 | Face-swap models: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (optional) | HuggingFace / GitHub InsightFace (links in the app) | ~554 + ~289 + ~366 MB |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (official site) | ~1.3 MB |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (official site) | ~100 KB |
@@ -241,7 +241,7 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 
 ### Windows
 
-1. Download **`VirtualLive-Setup-1.3.0.exe`** and run it.
+1. Download **`VirtualLive-Setup-1.3.1.exe`** and run it.
 2. The installer puts the app into `%LOCALAPPDATA%\Programs\VirtualLive`
    (no admin rights are needed for the app itself; you can choose another
    folder).
@@ -269,15 +269,15 @@ Releases: **https://github.com/AkitaFI/VirtualLive/releases/latest**
 > Install tab → Drivers → "Install VB-Cable" (same official package).
 
 **Silent install (automation):**
-`VirtualLive-Setup-1.3.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon,autoupdate"`.
+`VirtualLive-Setup-1.3.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon,autoupdate"`.
 Without the `vbcable` task the driver is not touched; with it, it is installed
 only if not already present. On a silent upgrade the existing auto-update
 preference (`cache\update_prefs.json`) is kept untouched.
 
 ### macOS
 
-1. Download **`VirtualLive-1.3.0-macos-arm64.dmg`** (Apple Silicon) or
-   **`VirtualLive-1.3.0-macos-x64.dmg`** (Intel Mac).
+1. Download **`VirtualLive-1.3.1-macos-arm64.dmg`** (Apple Silicon) or
+   **`VirtualLive-1.3.1-macos-x64.dmg`** (Intel Mac).
 2. Open the `.dmg` and run **"Установить VirtualLive.command"** (or drag
    `VirtualLive.app` into `~/Applications`). The script copies the app to
    `~/Applications/VirtualLive.app`, adds a Desktop shortcut and offers to
@@ -291,7 +291,7 @@ preference (`cache\update_prefs.json`) is kept untouched.
    administrator rights (your password is required). BlackHole is not bundled.
    After that choose **BlackHole 2ch** as the voice output device in
    VirtualLive and as the microphone in your game/Discord.
-5. If you prefer a zip: `VirtualLive-1.3.0-macos-<arch>.zip` contains
+5. If you prefer a zip: `VirtualLive-1.3.1-macos-<arch>.zip` contains
    `VirtualLive.app` and the same `Установить VirtualLive.command`.
 
 > macOS builds are ad-hoc signed (`codesign --sign -`) and not notarized. That
@@ -300,11 +300,11 @@ preference (`cache\update_prefs.json`) is kept untouched.
 
 ### Linux
 
-The main format is **`VirtualLive-1.3.0-linux-x64.tar.gz`**:
+The main format is **`VirtualLive-1.3.1-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.3.0-linux-x64.tar.gz
-cd VirtualLive-1.3.0-linux-x64
+tar -xzf VirtualLive-1.3.1-linux-x64.tar.gz
+cd VirtualLive-1.3.1-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -319,10 +319,10 @@ cd VirtualLive-1.3.0-linux-x64
 
 Options: `--no-cable`, `--no-launch`, `--dir DIR`. No root required.
 
-**Bonus — `.deb`** (`VirtualLive-1.3.0-linux-amd64.deb`):
+**Bonus — `.deb`** (`VirtualLive-1.3.1-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.3.0-linux-amd64.deb
+sudo apt install ./VirtualLive-1.3.1-linux-amd64.deb
 virtuallive
 ```
 
@@ -387,7 +387,10 @@ Then work through the cards:
 5. **Updates** — current version, the "Check for updates automatically"
    switch, "Check now" and, when a newer release exists, "Download & install"
    (see [Updates](#updates)).
-6. **About.** Version, GitHub link, license, app folders.
+6. **About.** Version, GitHub link, license, app folders, a short disclaimer
+   (open source, no data collection, your responsibility) and buttons to
+   report a bug / open the security, privacy and license pages (they open the
+   same GitHub issue templates and docs as the links below).
 
 Once models are installed and you are signed in to Colab, move to the Voice or
 Face swap tab.
@@ -709,7 +712,7 @@ runtime is downloaded automatically — python-build-standalone 3.11.18):
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip deps + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.3.0.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.3.1.exe
 ```
 
 `stage-runtime.ps1` installs dependencies in this order:
@@ -727,14 +730,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.3.0 --outdir dist
+bash packaging/linux/build.sh --version 1.3.1 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.3.0 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.3.1 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` builds Windows, Linux and macOS

@@ -1896,14 +1896,44 @@ def _bootstrap(n: int, voice_id: str, log=None) -> bool:
     return False
 
 
+def _switch_timeout() -> float:
+    """Bounded POST /voice timeout for Colab voice switches (RVC_SWITCH_TIMEOUT)."""
+    try:
+        v = float(os.environ.get("RVC_SWITCH_TIMEOUT", "45") or 45)
+    except (TypeError, ValueError):
+        v = 45.0
+    return max(5.0, min(180.0, v))
+
+
+def _cloud_sync_timeout() -> float:
+    """Bounded file sync timeout for a voice pull from the PC (RVC_CLOUD_SYNC_TIMEOUT)."""
+    try:
+        v = float(os.environ.get("RVC_CLOUD_SYNC_TIMEOUT", "180") or 180)
+    except (TypeError, ValueError):
+        v = 180.0
+    return max(30.0, min(600.0, v))
+
+
 def switch_voice(n: int, voice_id: str, log=None) -> bool:
-    """Pull voices/<id>/ files from PC (19000) into /content/voices/<id>/ and POST /voice."""
+    """Pull voices/<id>/ files from PC (19000) into /content/voices/<id>/ and POST /voice.
+
+    Bounded like ``train_manager.sync_and_switch_voice``: fast path when the
+    server already serves the voice, sync with a capped vm_exec, POST /voice
+    with RVC_SWITCH_TIMEOUT (45 s) and at most one retry, then verify via
+    /health so a lost reply does not report a false failure.
+    """
     def say(m):
         if log:
             log(m)
 
     if not voice_id:
         return False
+    # Fast path: already serving this voice and not reloading -> nothing to do.
+    info0 = vm_health(CLOUD_PORT)
+    if info0 and info0.get("ready") and info0.get("voice") == voice_id \
+            and not info0.get("switching"):
+        say("сервер уже на голосе '%s'" % voice_id)
+        return True
     say("синхронизирую голос '%s' на Colab…" % voice_id)
     # sizes of local files (only those that exist)
     files = {}
@@ -1938,23 +1968,40 @@ def switch_voice(n: int, voice_id: str, log=None) -> bool:
         "    print('GOT', fn, want)\n"
         "print('SYNCED', vid)\n" % (json.dumps(voice_id), json.dumps(files), HTTP_PORT)
     )
-    out = vm_exec(n, script, timeout=300, retries=2)
+    out = vm_exec(n, script, timeout=_cloud_sync_timeout(), retries=2)
     if "SYNCED" not in out:
         say("синхронизация не удалась: %s" % out.strip()[-200:])
         return False
     import urllib.parse
     url = "http://127.0.0.1:%d/voice?id=%s" % (CLOUD_PORT, urllib.parse.quote(voice_id))
-    for attempt in range(1, 4):
+    timeout = _switch_timeout()
+    for attempt in range(1, 3):  # one retry on timeout/connection problems
+        t0 = time.time()
         try:
-            req = urllib.request.Request(url, method="POST", data=b"")
-            with urllib.request.urlopen(req, timeout=180) as r:
+            req = urllib.request.Request(url, method="POST", data=b"",
+                                         headers={"Connection": "close"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 resp = json.loads(r.read().decode("utf-8", "replace"))
-            say("сервер переключён на '%s'" % voice_id)
-            return True
+            dt = time.time() - t0
+            if not resp.get("ok"):
+                say("сервер не переключил голос: %s" % (resp.get("error") or resp))
+                return False
+            say("сервер переключён на '%s' (%.1f с)" % (voice_id, dt))
+            # Verify through /health (a lost exec reply must not look like failure).
+            t1 = time.time()
+            while time.time() - t1 < max(5.0, min(15.0, timeout)):
+                h = vm_health(CLOUD_PORT)
+                if h and h.get("ready") and h.get("voice") == voice_id \
+                        and not h.get("switching"):
+                    return True
+                time.sleep(0.5)
+            say("сервер ответил ok, но /health не подтвердил голос %s" % voice_id)
+            return True  # POST said ok; the server may still be converging
         except Exception as e:  # noqa: BLE001
-            if attempt == 3:
+            if attempt == 2:
                 say("POST /voice не удался: %r" % (e,))
                 return False
+            say("POST /voice не удался (%r) — повторяю…" % (e,))
             time.sleep(2)
     return False
 

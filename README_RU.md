@@ -230,8 +230,8 @@ Rust»:
 
 | Что | Где | Размер |
 |---|---|---|
-| Базовые модели голоса (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | релиз `v1.3.0`, `vl-base-models.zip` | ~262 МБ |
-| Демо-голос «Amelia» (RVC v2, 48 кГц, TITAN Medium, 216 эпох) | релиз `v1.3.0`, `voice-demo.zip` | ~127 МБ |
+| Базовые модели голоса (`contentvec.onnx`, `rmvpe.onnx`, `mel_basis.npy`) | релиз `v1.3.1`, `vl-base-models.zip` | ~262 МБ |
+| Демо-голос «Amelia» (RVC v2, 48 кГц, TITAN Medium, 216 эпох) | релиз `v1.3.1`, `voice-demo.zip` | ~127 МБ |
 | Модели замены лиц: `inswapper_128.onnx`, `buffalo_l.zip`, `gfpgan-1024.onnx` (опц.) | HuggingFace / GitHub InsightFace (ссылки в приложении) | ~554 + ~289 + ~366 МБ |
 | VB-Cable (`VBCABLE_Driver_Pack45.zip`) | vb-audio.com (официальный сайт) | ~1,3 МБ |
 | BlackHole 2ch (`BlackHole2ch-0.7.1.pkg`) | existential.audio (официальный сайт) | ~100 КБ |
@@ -244,7 +244,7 @@ Rust»:
 
 ### Windows
 
-1. Скачайте **`VirtualLive-Setup-1.3.0.exe`** и запустите.
+1. Скачайте **`VirtualLive-Setup-1.3.1.exe`** и запустите.
 2. Установщик поставит приложение в `%LOCALAPPDATA%\Programs\VirtualLive`
    (права администратора для самого приложения не нужны; можно выбрать другую
    папку).
@@ -273,15 +273,15 @@ Rust»:
 > «Драйверы» → «Установить VB-Cable» (тот же официальный пакет).
 
 **Тихая установка (для автоматизации):**
-`VirtualLive-Setup-1.3.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon,autoupdate"`.
+`VirtualLive-Setup-1.3.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,startmenuicon,autoupdate"`.
 Без задачи `vbcable` драйвер не трогается; с ней — устанавливается, если его
 ещё нет. При тихом обновлении существующая настройка автопроверки
 (`cache\update_prefs.json`) сохраняется.
 
 ### macOS
 
-1. Скачайте **`VirtualLive-1.3.0-macos-arm64.dmg`** (Apple Silicon) или
-   **`VirtualLive-1.3.0-macos-x64.dmg`** (Intel Mac).
+1. Скачайте **`VirtualLive-1.3.1-macos-arm64.dmg`** (Apple Silicon) или
+   **`VirtualLive-1.3.1-macos-x64.dmg`** (Intel Mac).
 2. Откройте `.dmg` и запустите **«Установить VirtualLive.command»**
    (или перетащите `VirtualLive.app` в `~/Applications`).
    Скрипт скопирует приложение в `~/Applications/VirtualLive.app`, создаст
@@ -295,7 +295,7 @@ Rust»:
    установщик от администратора (нужен пароль). BlackHole не входит в сборку.
    После установки выберите **BlackHole 2ch** как устройство вывода голоса в
    VirtualLive и как микрофон — в игре/Discord.
-5. Если нужен только `.zip` — `VirtualLive-1.3.0-macos-<arch>.zip` содержит
+5. Если нужен только `.zip` — `VirtualLive-1.3.1-macos-<arch>.zip` содержит
    `VirtualLive.app` и те же `Установить VirtualLive.command`.
 
 > Сборки macOS подписаны только ad-hoc (`codesign --sign -`) и не нотаризованы.
@@ -303,11 +303,11 @@ Rust»:
 
 ### Linux
 
-Основной формат — **`VirtualLive-1.3.0-linux-x64.tar.gz`**:
+Основной формат — **`VirtualLive-1.3.1-linux-x64.tar.gz`**:
 
 ```bash
-tar -xzf VirtualLive-1.3.0-linux-x64.tar.gz
-cd VirtualLive-1.3.0-linux-x64
+tar -xzf VirtualLive-1.3.1-linux-x64.tar.gz
+cd VirtualLive-1.3.1-linux-x64
 ./VirtualLive/install.sh
 ```
 
@@ -322,10 +322,10 @@ cd VirtualLive-1.3.0-linux-x64
 
 Опции: `--no-cable`, `--no-launch`, `--dir DIR`. Root-права не нужны.
 
-**Бонус — `.deb`** (`VirtualLive-1.3.0-linux-amd64.deb`):
+**Бонус — `.deb`** (`VirtualLive-1.3.1-linux-amd64.deb`):
 
 ```bash
-sudo apt install ./VirtualLive-1.3.0-linux-amd64.deb
+sudo apt install ./VirtualLive-1.3.1-linux-amd64.deb
 virtuallive
 ```
 
@@ -390,7 +390,11 @@ OBS Studio (OBS Virtual Camera) или `v4l2loopback` (best-effort).
 5. **Обновления** — текущая версия, переключатель «Проверять обновления
    автоматически», кнопка «Проверить обновления» и при наличии новой версии —
    «Скачать и установить» (см. [Обновления](#обновления)).
-6. **О программе.** Версия, ссылка на GitHub, лицензия, папки приложения.
+6. **О программе.** Версия, ссылка на GitHub, лицензия, папки приложения,
+   краткий дисклеймер (открытый код, нет сбора данных, ответственность
+   пользователя) и кнопки «Сообщить об ошибке / предложить идею», «Безопасность
+   (приватный отчёт)», «Приватность и данные», «Лицензия и уведомления» — они
+   открывают те же шаблоны issue и документы, что и ссылки ниже.
 
 После установки моделей и входа в Colab можно переходить на вкладку «Голос»
 или «Замена лиц».
@@ -716,7 +720,7 @@ cd VirtualLive
 
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1   # Python 3.11.18 + pip-зависимости + rvc-client.exe
-pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.3.0.exe
+pwsh -File packaging\windows\build.ps1 -Clean    # dist\win\VirtualLive + VirtualLive-Setup-1.3.1.exe
 ```
 
 `stage-runtime.ps1` ставит зависимости в таком порядке:
@@ -734,14 +738,14 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libssl-dev \
   libportaudio2 libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 \
   libxkbcommon0 libdbus-1-3 libegl1 libfontconfig1 libfreetype6 dpkg-dev fakeroot
 bash packaging/stage-runtime-unix.sh        # runtime/python + runtime/bin/rvc-client
-bash packaging/linux/build.sh --version 1.3.0 --outdir dist
+bash packaging/linux/build.sh --version 1.3.1 --outdir dist
 ```
 
 **macOS** (Xcode Command Line Tools + Rust):
 
 ```bash
 bash packaging/stage-runtime-unix.sh
-bash packaging/macos/build.sh --version 1.3.0 --outdir dist   # .app, .zip, .dmg
+bash packaging/macos/build.sh --version 1.3.1 --outdir dist   # .app, .zip, .dmg
 ```
 
 **CI:** `.github/workflows/release.yml` собирает Windows, Linux и macOS
