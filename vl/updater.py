@@ -218,11 +218,22 @@ def _cached() -> dict:
 
 
 def cached_update() -> dict:
-    """Last cached check result (never hits the network)."""
+    """Last cached check result (never hits the network).
+
+    Returns the same shape as :func:`check_for_update` — including ``ok``,
+    ``cached=True``, ``checked_at`` and (for a failed check) ``error`` — so the
+    Updates card and the shell notice render identically whether the result
+    came from the network or from the 24 h cache.
+    """
     c = _cached()
     if not c:
         return {}
-    return _normalise(c.get("info") if isinstance(c.get("info"), dict) else c)
+    info = _normalise(c.get("info") if isinstance(c.get("info"), dict) else c)
+    ok = bool(c.get("ok"))
+    info.update(ok=ok, error="" if ok else str(c.get("error") or "offline"),
+                checked_at=int(c.get("checked_at") or 0), cached=True,
+                auto=bool(c.get("auto")))
+    return info
 
 
 def _normalise(api: dict, current: str | None = None) -> dict:

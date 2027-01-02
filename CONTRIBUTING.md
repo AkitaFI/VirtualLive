@@ -117,8 +117,8 @@ Packaging changes should be verified with:
 ```powershell
 pwsh -File packaging\windows\stage-runtime.ps1 -SkipRvcClient    # if runtime already staged
 pwsh -File packaging\windows\build.ps1 -Clean                     # Windows installer
-bash packaging/linux/build.sh --version 1.3.1 --outdir dist       # Linux
-bash packaging/macos/build.sh --version 1.3.1 --outdir dist       # macOS
+bash packaging/linux/build.sh --version 1.3.2 --outdir dist       # Linux
+bash packaging/macos/build.sh --version 1.3.2 --outdir dist       # macOS
 ```
 
 If your change touches requirements, re-verify at least the import self-check

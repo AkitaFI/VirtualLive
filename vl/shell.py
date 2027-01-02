@@ -73,10 +73,22 @@ class VirtualLiveShell(ctk.CTk):
 
     # ------------------------------------------------------------ updates
     def _auto_check_updates(self) -> None:
-        """Background startup update check (only when enabled and due)."""
+        """Background startup update check (only when enabled and due).
+
+        If auto-check is enabled and a fresh (< 24 h) cached result says a newer
+        version exists, show the notice immediately without hitting the network
+        (so a restart within the cache window still surfaces the update in the
+        sidebar).  When a check is due, it runs in a worker thread.
+        """
         try:
             from . import updater
+            if not updater.auto_check_enabled():
+                return
             if not updater.should_auto_check():
+                cached = updater.cached_update() or {}
+                if cached.get("ok") and cached.get("has_update"):
+                    self._pending_update = cached
+                    self._show_update_pill(cached)
                 return
         except Exception:  # noqa: BLE001
             return

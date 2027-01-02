@@ -14,7 +14,7 @@
 ; no reboot is offered.
 
 #define MyAppName "VirtualLive"
-#define MyAppVersion "1.3.1"
+#define MyAppVersion "1.3.2"
 #define MyAppPublisher "VirtualLive contributors"
 #define MyAppURL "https://github.com/AkitaFI/VirtualLive"
 #define MyAppExeName "VirtualLive.exe"
@@ -39,7 +39,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
-VersionInfoVersion=1.3.1.0
+VersionInfoVersion=1.3.2.0
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}

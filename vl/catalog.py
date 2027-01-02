@@ -15,7 +15,7 @@ import os
 
 from . import paths
 
-RELEASE_TAG = "v1.3.1"
+RELEASE_TAG = "v1.3.2"
 RELEASE_BASE = os.environ.get(
     "VL_RELEASE_BASE",
     "https://github.com/AkitaFI/VirtualLive/releases/download/%s" % RELEASE_TAG,

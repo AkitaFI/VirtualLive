@@ -79,7 +79,7 @@ import uuid
 
 MCP_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER_NAME = "virtuallive"
-SERVER_VERSION = "1.3.1"
+SERVER_VERSION = "1.3.2"
 MCP_PROTOCOL_VERSION = "2025-03-26"  # legacy default; echoed if the client asks for a supported one
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07")
 SR_OUT = 48000

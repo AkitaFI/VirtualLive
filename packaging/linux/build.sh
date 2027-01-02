@@ -13,7 +13,7 @@
 #   bash packaging/linux/build.sh [--version 1.1.0] [--outdir dist] [--repo .] [--skip-tar] [--skip-deb]
 set -euo pipefail
 
-VERSION="1.3.1"
+VERSION="1.3.2"
 OUTDIR="dist"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SKIP_TAR=0

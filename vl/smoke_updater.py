@@ -130,6 +130,20 @@ def test_check_and_cache(upd) -> None:
     check("24 h cache serves the previous result without a request",
           bool(info2.get("ok")) and info2.get("cached") is True and info2.get("has_update") is True
           and calls["n"] == n_before)
+    # cached_update() (used by the Updates card on startup and by the shell
+    # notice) must return the SAME shape as check_for_update, including ok and
+    # cached — otherwise a fresh 24 h cache rendered an empty card and logged a
+    # false "could not check" (found on the installed 1.3.0 app).
+    cached = upd.cached_update()
+    check("cached_update() returns ok/cached/error + release fields",
+          cached.get("ok") is True and cached.get("cached") is True
+          and cached.get("has_update") is True and cached.get("latest") == "v9.9.9"
+          and "Release notes" in str(cached.get("body")) and cached.get("error") == "",
+          json.dumps({k: cached.get(k) for k in ("ok", "cached", "latest", "has_update")}))
+    started = upd.auto_check_startup(force=False)
+    check("auto_check_startup() with a fresh cache returns usable cached info (no network)",
+          started.get("ok") is True and started.get("cached") is True and calls["n"] == n_before,
+          json.dumps({k: started.get(k) for k in ("ok", "cached", "latest", "has_update")}))
 
     def older_fetch(url, timeout=8.0):
         return {"tag_name": "v0.0.1", "assets": []}
@@ -137,12 +151,19 @@ def test_check_and_cache(upd) -> None:
     info3 = upd.check_for_update(force=True, _fetch=older_fetch)
     check("older latest -> no update", info3.get("has_update") is False, "latest=%s" % info3.get("latest"))
 
+    # error path
     def err_fetch(url, timeout=8.0):
         raise OSError("network down")
 
     info4 = upd.check_for_update(force=True, _fetch=err_fetch)
     check("network error is non-fatal and reported", info4.get("ok") is False and bool(info4.get("error")),
           str(info4.get("error"))[:50])
+    # cached failure: cached_update() must carry ok=False + error (the UI
+    # must not treat it as "update available" / an empty successful check).
+    c_err = upd.cached_update()
+    check("cached failure keeps ok=False and the error text",
+          c_err.get("ok") is False and c_err.get("cached") is True and bool(c_err.get("error")),
+          "ok=%r err=%r" % (c_err.get("ok"), str(c_err.get("error"))[:40]))
 
 
 def test_toggle_and_prefs(upd, paths) -> None:

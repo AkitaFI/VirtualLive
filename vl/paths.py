@@ -22,7 +22,7 @@ import os
 import sys
 
 APP_NAME = "VirtualLive"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 APP_ID = "VirtualLive"
 APP_URL = "https://github.com/AkitaFI/VirtualLive"
 # Links used by the in-app About card (bug report / security / privacy).
